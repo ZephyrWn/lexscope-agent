@@ -27,6 +27,73 @@ function Test-DockerDaemon {
     }
 }
 
+function Get-DemoEnvValue {
+    param(
+        [string]$Name,
+        [string]$DefaultValue = ""
+    )
+
+    $envFile = Join-Path $RepoRoot ".env.demo"
+    if (-not (Test-Path -LiteralPath $envFile)) {
+        return $DefaultValue
+    }
+
+    $prefix = "$Name="
+    foreach ($line in Get-Content -LiteralPath $envFile) {
+        $trimmed = $line.Trim()
+        if ($trimmed.Length -eq 0 -or $trimmed.StartsWith("#")) {
+            continue
+        }
+        if ($trimmed.StartsWith($prefix, [System.StringComparison]::Ordinal)) {
+            return $trimmed.Substring($prefix.Length)
+        }
+    }
+
+    return $DefaultValue
+}
+
+function Wait-ComposeServiceHealthy {
+    param(
+        [string]$ServiceName,
+        [int]$TimeoutSeconds = 120
+    )
+
+    Write-Host "[start] Waiting for $ServiceName to become healthy..." -ForegroundColor Cyan
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        $containerId = (& docker compose --env-file ".env.demo" ps -q $ServiceName) | Select-Object -First 1
+        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($containerId)) {
+            $state = (& docker inspect --format "{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}" $containerId) | Select-Object -First 1
+            if ($LASTEXITCODE -eq 0) {
+                $state = $state.Trim()
+                if ($state -eq "healthy") {
+                    return
+                }
+                if ($state -eq "exited" -or $state -eq "dead") {
+                    Show-RecentLogs
+                    Fail "Service '$ServiceName' stopped before it became healthy."
+                }
+            }
+        }
+        Start-Sleep -Seconds 2
+    }
+
+    Show-RecentLogs
+    Fail "Timed out waiting for service '$ServiceName' to become healthy."
+}
+
+function Ensure-LexScopeDatabase {
+    $dbPassword = Get-DemoEnvValue -Name "DB_PASSWORD" -DefaultValue "root"
+    $createDatabaseSql = "CREATE DATABASE IF NOT EXISTS lexscope_agent CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+
+    Write-Host "[start] Ensuring MySQL database 'lexscope_agent' exists..." -ForegroundColor Cyan
+    & docker compose --env-file ".env.demo" exec -T mysql mysql "-uroot" "-p$dbPassword" "-e" $createDatabaseSql
+    if ($LASTEXITCODE -ne 0) {
+        Show-RecentLogs
+        Fail "Could not create or verify MySQL database 'lexscope_agent'."
+    }
+}
+
 function Ensure-DockerImage {
     param(
         [string]$LocalImage,
@@ -92,6 +159,7 @@ function Show-DockerHubHint {
 }
 
 Write-Host "[start] Project root: $RepoRoot" -ForegroundColor Cyan
+$env:COMPOSE_PROJECT_NAME = "knowledgeops-agent"
 
 if (-not (Test-Path -LiteralPath (Join-Path $RepoRoot ".env.demo"))) {
     Fail ".env.demo was not found. Run scripts\setup_windows.ps1 first, then fill the model provider values."
@@ -116,13 +184,27 @@ if (-not (Test-DockerDaemon)) {
 
 Ensure-RequiredImages
 
-Write-Host "[start] Building and starting Docker Compose services..." -ForegroundColor Cyan
-& docker compose --env-file ".env.demo" up --build -d
+Write-Host "[start] Starting infrastructure services..." -ForegroundColor Cyan
+& docker compose --env-file ".env.demo" up -d mysql redis rabbitmq tempo
 if ($LASTEXITCODE -ne 0) {
     $composeExitCode = $LASTEXITCODE
     Show-RecentLogs
     Show-DockerHubHint
-    Fail "Docker Compose startup failed with exit code $composeExitCode."
+    Fail "Docker Compose infrastructure startup failed with exit code $composeExitCode."
+}
+
+Wait-ComposeServiceHealthy -ServiceName "mysql" -TimeoutSeconds 180
+Wait-ComposeServiceHealthy -ServiceName "redis" -TimeoutSeconds 120
+Wait-ComposeServiceHealthy -ServiceName "rabbitmq" -TimeoutSeconds 180
+Ensure-LexScopeDatabase
+
+Write-Host "[start] Building and starting application services..." -ForegroundColor Cyan
+& docker compose --env-file ".env.demo" up --build -d app web
+if ($LASTEXITCODE -ne 0) {
+    $composeExitCode = $LASTEXITCODE
+    Show-RecentLogs
+    Show-DockerHubHint
+    Fail "Docker Compose application startup failed with exit code $composeExitCode."
 }
 
 Write-Host ""

@@ -11,12 +11,14 @@ import type {
   EvalRun,
   EvalRunRequest,
   FeedbackRequest,
+  IngestionJob,
   ReactChatRequest,
   ReactChatResponse,
   ReactStreamEvent,
   SessionState,
   TenantBudgetUpdate,
   TenantCostSummary,
+  TenantLibraryDeleteResult,
 } from '../types/react';
 
 const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? '/api';
@@ -307,7 +309,7 @@ export async function uploadLegalFile(
   chatId: string,
   file: File,
   auth?: AuthContext,
-): Promise<{ ok: number; msg: string; job?: { sourceName?: string; status?: string } }> {
+): Promise<{ ok: number; msg: string; job?: IngestionJob }> {
   const form = new FormData();
   form.append('file', file);
   const uploadAuth: AuthContext = {
@@ -325,10 +327,48 @@ export async function uploadLegalFile(
   const payload = await parseJsonSafely<{
     ok: number;
     msg: string;
-    job?: { sourceName?: string; status?: string };
+    job?: IngestionJob;
   }>(response);
   if (!response.ok || !payload || payload.ok !== 1) {
     throw formatHttpError(response.status, payload?.msg ?? 'upload failed');
+  }
+  return payload;
+}
+
+export async function listIngestionJobs(
+  chatId: string,
+  auth?: AuthContext,
+): Promise<IngestionJob[]> {
+  const response = await fetch(
+    resolveApi(withQuery('/ingestion/jobs', { chatId, limit: 5 })),
+    {
+      method: 'GET',
+      headers: buildAuthHeaders(auth),
+    },
+  );
+  const payload = await parseJsonSafely<IngestionJob[]>(response);
+  if (!response.ok || !payload) {
+    throw formatHttpError(response.status, 'ingestion status failed');
+  }
+  return payload;
+}
+
+export async function deleteTenantLibrary(
+  tenantId: string,
+  confirmTenantId: string,
+  auth?: AuthContext,
+): Promise<TenantLibraryDeleteResult> {
+  const response = await fetch(resolveApi(`/tenant-libraries/${encodeURIComponent(tenantId)}`), {
+    method: 'DELETE',
+    headers: {
+      'Content-Type': 'application/json',
+      ...buildAuthHeaders(auth),
+    },
+    body: JSON.stringify({ confirmTenantId }),
+  });
+  const payload = await parseJsonSafely<TenantLibraryDeleteResult>(response);
+  if (!response.ok || !payload) {
+    throw formatHttpError(response.status, 'delete library failed');
   }
   return payload;
 }

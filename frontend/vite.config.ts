@@ -14,10 +14,22 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        manualChunks: {
-          'vendor-vue': ['vue'],
-          'vendor-element': ['element-plus', '@element-plus/icons-vue'],
-          'vendor-markdown': ['marked', 'dompurify', 'highlight.js']
+        manualChunks(id) {
+          const normalizedId = id.replace(/\\/g, '/');
+          if (!normalizedId.includes('/node_modules/')) {
+            return undefined;
+          }
+          if (normalizedId.includes('/node_modules/vue')) {
+            return 'vendor-vue';
+          }
+          if (
+            normalizedId.includes('/node_modules/marked') ||
+            normalizedId.includes('/node_modules/dompurify') ||
+            normalizedId.includes('/node_modules/highlight.js')
+          ) {
+            return 'vendor-markdown';
+          }
+          return undefined;
         }
       }
     }

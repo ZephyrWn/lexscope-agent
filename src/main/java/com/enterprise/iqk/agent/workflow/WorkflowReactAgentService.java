@@ -2,9 +2,12 @@ package com.enterprise.iqk.agent.workflow;
 
 import com.enterprise.iqk.agent.harness.AgentAction;
 import com.enterprise.iqk.agent.harness.AgentHarnessService;
+import com.enterprise.iqk.domain.IngestionJob;
+import com.enterprise.iqk.domain.enums.IngestionJobStatus;
 import com.enterprise.iqk.domain.vo.ReactChatRequestVO;
 import com.enterprise.iqk.domain.vo.ReactChatResponseVO;
 import com.enterprise.iqk.domain.vo.ReactTraceStepVO;
+import com.enterprise.iqk.ingestion.IngestionService;
 import com.enterprise.iqk.llm.ModelRouter;
 import com.enterprise.iqk.security.TenantContext;
 import com.enterprise.iqk.service.TenantCostService;
@@ -46,6 +49,7 @@ public class WorkflowReactAgentService {
     private final ChatClient chatClient;
     private final ModelRouter modelRouter;
     private final TenantCostService tenantCostService;
+    private final IngestionService ingestionService;
     private final ObjectMapper objectMapper;
     private final MeterRegistry meterRegistry;
 
@@ -60,8 +64,9 @@ public class WorkflowReactAgentService {
 
         ModelRouter.ModelRouteDecision routeDecision = resolveRouteDecision(
                 request.getModelProfile(), "react", request.getChatId(), tenantId);
+        boolean hasUploadedLegalFile = hasUploadedLegalFile(tenantId, request.getChatId());
 
-        if (shouldUseFastAnswer(request)) {
+        if (!hasUploadedLegalFile && shouldUseFastAnswer(request)) {
             try {
                 String answer = fastAnswer(request, routeDecision, tenantId);
                 workflowEngine.completeTask(task.getTaskId(), WorkflowState.DONE, answer);
@@ -78,7 +83,11 @@ public class WorkflowReactAgentService {
         String rollingContext = "";
 
         try {
-            for (int stepNum = 1; stepNum <= MAX_STEPS; stepNum++) {
+            if (hasUploadedLegalFile) {
+                rollingContext = runUploadedFileSearchStep(request, tenantId, task.getTaskId(), trace, rollingContext);
+            }
+
+            for (int stepNum = trace.size() + 1; stepNum <= MAX_STEPS; stepNum++) {
                 AgentStepRecord stepRecord = workflowEngine.startStep(
                         task.getTaskId(), "planner", stepNum,
                         Map.of("prompt", request.getPrompt(), "rollingContext", rollingContext));
@@ -146,8 +155,9 @@ public class WorkflowReactAgentService {
 
             ModelRouter.ModelRouteDecision routeDecision = resolveRouteDecision(
                     request.getModelProfile(), "react", request.getChatId(), tenantId);
+            boolean hasUploadedLegalFile = hasUploadedLegalFile(tenantId, request.getChatId());
 
-            if (shouldUseFastAnswer(request)) {
+            if (!hasUploadedLegalFile && shouldUseFastAnswer(request)) {
                 return streamFastAnswer(request, routeDecision, tenantId, task.getTaskId(), startedNs, firstTokenMs, outcomeRef);
             }
 
@@ -155,7 +165,11 @@ public class WorkflowReactAgentService {
             String rollingContext = "";
             String directAnswer = "";
 
-            for (int stepNum = 1; stepNum <= MAX_STEPS; stepNum++) {
+            if (hasUploadedLegalFile) {
+                rollingContext = runUploadedFileSearchStep(request, tenantId, task.getTaskId(), trace, rollingContext);
+            }
+
+            for (int stepNum = trace.size() + 1; stepNum <= MAX_STEPS; stepNum++) {
                 AgentStepRecord stepRecord = workflowEngine.startStep(
                         task.getTaskId(), "planner", stepNum,
                         Map.of("prompt", request.getPrompt()));
@@ -243,6 +257,53 @@ public class WorkflowReactAgentService {
         } catch (RuntimeException ex) {
             return fallbackDecision(request.getPrompt());
         }
+    }
+
+    private boolean hasUploadedLegalFile(String tenantId, String chatId) {
+        if (!StringUtils.hasText(chatId)) {
+            return false;
+        }
+        try {
+            return ingestionService.listByChatId(tenantId, chatId, 20)
+                    .stream()
+                    .map(IngestionJob::getStatus)
+                    .anyMatch(status -> status != null && status != IngestionJobStatus.FAILED);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private String runUploadedFileSearchStep(ReactChatRequestVO request,
+                                             String tenantId,
+                                             String taskId,
+                                             List<ReactTraceStepVO> trace,
+                                             String rollingContext) {
+        int stepNum = trace.size() + 1;
+        Map<String, Object> actionInput = new LinkedHashMap<>();
+        actionInput.put("query", request.getPrompt());
+        ReasonDecision decision = new ReasonDecision(
+                "Current chat has uploaded legal material; retrieve it before answering.",
+                "rag_search",
+                actionInput,
+                "",
+                List.of(),
+                List.of());
+
+        AgentStepRecord stepRecord = workflowEngine.startStep(
+                taskId,
+                "rag_search",
+                stepNum,
+                Map.of("prompt", request.getPrompt(), "uploadedMaterial", true));
+
+        long stepStartNs = System.nanoTime();
+        Object observation = executeAction(request, decision.action(), decision.actionInput(), tenantId,
+                taskId, stepRecord.getStepId());
+        trace.add(buildTraceStep(stepNum, decision, observation));
+        workflowEngine.completeStep(stepRecord.getStepId(), "COMPLETED",
+                null, observation,
+                decision.thought(), decision.action(), decision.actionInput(),
+                0, 0, elapsedMs(stepStartNs), null);
+        return appendContext(rollingContext, decision.action(), observation);
     }
 
     private Map<String, Object> executeAction(ReactChatRequestVO request,

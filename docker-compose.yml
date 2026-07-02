@@ -1,3 +1,5 @@
+name: knowledgeops-agent
+
 services:
   app:
     build: .
@@ -36,6 +38,8 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
+      mysql-init:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       rabbitmq:
@@ -72,6 +76,21 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+
+  mysql-init:
+    image: mysql:8.0.36
+    container_name: lexscope-agent-mysql-init
+    restart: "no"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      DB_PASSWORD: ${DB_PASSWORD:-root}
+    command:
+      - sh
+      - -c
+      - |
+        mysql --host=mysql --user=root --password="$$DB_PASSWORD" --execute="CREATE DATABASE IF NOT EXISTS lexscope_agent CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
 
   redis:
     image: redis:7.4-alpine

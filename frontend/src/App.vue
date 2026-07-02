@@ -52,27 +52,35 @@
             <div class="session-content">
               <div class="session-title-row">
                 <p class="session-title">{{ session.title }}</p>
-                <el-tag v-if="session.pinned" size="small" type="success" effect="plain"
-                  >置顶</el-tag
-                >
-                <el-tag v-if="session.archived" size="small" type="info" effect="plain"
-                  >归档</el-tag
-                >
               </div>
               <p class="session-meta-row">
-                {{ formatSessionTime(session.updatedAt) }}
+                <span>{{ formatSessionTime(session.updatedAt) }}</span>
+                <span v-if="session.pinned">置顶</span>
+                <span v-if="session.archived">归档</span>
               </p>
             </div>
             <div class="session-actions">
-              <button type="button" @click.stop="toggleSessionPin(session.id)">
-                {{ session.pinned ? '取消置顶' : '置顶' }}
-              </button>
-              <button type="button" @click.stop="toggleSessionArchive(session.id)">
-                {{ session.archived ? '取消归档' : '归档' }}
-              </button>
-              <button type="button" class="danger" @click.stop="removeSession(session.id)">
-                删除
-              </button>
+              <el-dropdown
+                trigger="click"
+                placement="bottom-end"
+                @click.stop
+                @command="handleSessionMenuCommand"
+              >
+                <button class="session-menu-button" type="button" aria-label="记录操作">
+                  <el-icon><MoreFilled /></el-icon>
+                </button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item :command="`pin:${session.id}`">
+                      {{ session.pinned ? '取消置顶' : '置顶' }}
+                    </el-dropdown-item>
+                    <el-dropdown-item :command="`archive:${session.id}`">
+                      {{ session.archived ? '取消归档' : '归档' }}
+                    </el-dropdown-item>
+                    <el-dropdown-item :command="`delete:${session.id}`">删除</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
             </div>
           </div>
           <div v-if="filteredSessions.length === 0" class="session-empty">没有匹配记录</div>
@@ -161,146 +169,169 @@
           </section>
 
           <details class="ops-panel">
-            <summary><span>数据管理</span></summary>
-            <div class="ops-body">
-              <div class="developer-tools">
-                <div class="developer-button-pair">
-                  <el-button
-                    size="small"
-                    :loading="cloudSyncing"
-                    :disabled="!canUseRemoteSync"
-                    @click="loadSessionsFromCloud"
-                    >从云端读取</el-button
-                  >
-                  <el-button
-                    size="small"
-                    type="primary"
-                    :loading="cloudSyncing"
-                    :disabled="!canUseRemoteSync"
-                    @click="syncActiveSessionToCloud"
-                    >保存至云端</el-button
-                  >
-                </div>
-              </div>
-            </div>
-          </details>
-
-          <details class="ops-panel">
             <summary><span>高级设置</span></summary>
             <div class="ops-body">
               <div class="developer-tools">
-                <label class="developer-field">
-                  <span>使用范围</span>
-                  <el-input
-                    v-model="tenantInput"
-                    size="small"
-                    class="developer-control"
-                    placeholder="public"
-                  />
-                </label>
-                <label class="developer-field">
-                  <span>当前分组</span>
-                  <el-select v-model="activeWorkspaceId" size="small" class="developer-control">
-                    <el-option
-                      v-for="workspace in workspaceOptions"
-                      :key="workspace"
-                      :label="workspaceLabel(workspace)"
-                      :value="workspace"
-                    />
-                  </el-select>
-                </label>
-                <label class="developer-field">
-                  <span>新分组</span>
-                  <el-input
-                    v-model="workspaceDraft"
-                    size="small"
-                    class="developer-control"
-                    placeholder="输入新分组名称"
-                    @keydown.enter.prevent="createWorkspace"
-                  />
-                </label>
-                <el-button class="developer-full-button" size="small" @click="createWorkspace"
-                  >创建并切换</el-button
-                >
-                <label class="developer-field">
-                  <span>记录筛选</span>
-                  <el-select v-model="workspaceFilter" size="small" class="developer-control">
-                    <el-option label="全部分组" value="all" />
-                    <el-option
-                      v-for="workspace in workspaceOptions"
-                      :key="workspace"
-                      :label="workspaceLabel(workspace)"
-                      :value="workspace"
-                    />
-                  </el-select>
-                </label>
-                <div class="developer-field developer-switch-row">
-                  <span>归档记录</span>
-                  <el-switch
-                    v-model="showArchivedSessions"
-                    size="small"
-                    inline-prompt
-                    active-text="显示"
-                    inactive-text="隐藏"
-                  />
-                </div>
-                <div class="history-settings">
-                  <div class="branch-panel-head">
-                    <p class="branch-panel-title">
-                      历史版本
-                      <span>{{ activeSession?.branches.length ?? 0 }} 个</span>
-                    </p>
-                    <div class="branch-head-actions">
-                      <button type="button" @click="forkFromCurrent">另存为新版本</button>
-                      <button
-                        type="button"
-                        :disabled="!activeBranch?.parentBranchId"
-                        @click="compareWithParent"
-                      >
-                        对比上一版
-                      </button>
-                      <button
-                        type="button"
-                        :disabled="!activeBranch?.parentBranchId"
-                        @click="mergeIntoParent"
-                      >
-                        采用当前版本
-                      </button>
-                    </div>
-                  </div>
-
-                  <div class="branch-list">
-                    <div
-                      v-for="node in branchTreeItems"
-                      :key="node.branch.id"
-                      class="branch-item"
-                      :class="{ active: node.branch.id === activeBranch?.id }"
-                      :style="{ paddingLeft: `${12 + node.depth * 14}px` }"
-                      role="button"
-                      tabindex="0"
-                      @click="switchBranch(node.branch.id)"
-                      @keydown.enter.prevent="switchBranch(node.branch.id)"
+                <section class="settings-subsection">
+                  <p class="settings-subsection-title">资料库</p>
+                  <label class="developer-field">
+                    <span>当前资料库</span>
+                    <el-select
+                      :model-value="tenantInput"
+                      size="small"
+                      class="developer-control"
+                      @change="switchTenantLibrary"
                     >
-                      <span
-                        class="branch-line"
-                        :style="{ opacity: node.depth > 0 ? 1 : 0 }"
-                      ></span>
-                      <div class="branch-content">
-                        <p>{{ node.branch.title }}</p>
-                        <small>{{ formatTime(node.branch.updatedAt) }}</small>
+                      <el-option
+                        v-for="tenant in tenantOptions"
+                        :key="tenant"
+                        :label="tenantDisplayLabel(tenant)"
+                        :value="tenant"
+                      />
+                    </el-select>
+                  </label>
+                  <small class="settings-helper">不同资料库的记录和上传资料彼此隔离</small>
+                  <label class="developer-field">
+                    <span>新资料库</span>
+                    <el-input
+                      v-model="tenantDraft"
+                      size="small"
+                      class="developer-control"
+                      placeholder="输入新资料库名称"
+                      @keydown.enter.prevent="createTenantLibrary"
+                    />
+                  </label>
+                  <el-button class="developer-full-button" size="small" @click="createTenantLibrary"
+                    >新建并切换</el-button
+                  >
+                  <el-button
+                    class="developer-full-button"
+                    size="small"
+                    :loading="tenantDeleting"
+                    @click="deleteCurrentTenantLibrary"
+                  >
+                    {{ tenantInput === DEFAULT_TENANT_ID ? '清空默认资料库' : '删除当前资料库' }}
+                  </el-button>
+                </section>
+
+                <section class="settings-subsection">
+                  <p class="settings-subsection-title">记录分组</p>
+                  <label class="developer-field">
+                    <span>当前对话归入</span>
+                    <el-select v-model="activeWorkspaceId" size="small" class="developer-control">
+                      <el-option
+                        v-for="workspace in workspaceOptions"
+                        :key="workspace"
+                        :label="workspaceLabel(workspace)"
+                        :value="workspace"
+                      />
+                    </el-select>
+                  </label>
+                  <small class="settings-helper">选择后，这条对话会保存到对应分组。</small>
+                  <label class="developer-field">
+                    <span>新分组</span>
+                    <el-input
+                      v-model="workspaceDraft"
+                      size="small"
+                      class="developer-control"
+                      placeholder="输入新分组名称"
+                      @keydown.enter.prevent="createWorkspace"
+                    />
+                  </label>
+                  <el-button class="developer-full-button" size="small" @click="createWorkspace"
+                    >新建并归入当前对话</el-button
+                  >
+                  <el-button
+                    class="developer-full-button"
+                    size="small"
+                    :disabled="activeWorkspaceId === DEFAULT_WORKSPACE"
+                    @click="deleteCurrentWorkspace"
+                    >删除当前分组</el-button
+                  >
+                  <label class="developer-field">
+                    <span>历史记录显示</span>
+                    <el-select v-model="workspaceFilter" size="small" class="developer-control">
+                      <el-option label="全部分组" value="all" />
+                      <el-option
+                        v-for="workspace in workspaceOptions"
+                        :key="workspace"
+                        :label="workspaceLabel(workspace)"
+                        :value="workspace"
+                      />
+                    </el-select>
+                  </label>
+                  <div class="developer-field developer-switch-row">
+                    <span>归档记录</span>
+                    <el-switch
+                      v-model="showArchivedSessions"
+                      size="small"
+                      inline-prompt
+                      active-text="显示"
+                      inactive-text="隐藏"
+                    />
+                  </div>
+                  <div class="history-settings">
+                    <div class="branch-panel-head">
+                      <p class="branch-panel-title">
+                        历史版本
+                        <span>{{ activeSession?.branches.length ?? 0 }} 个</span>
+                      </p>
+                      <div class="branch-head-actions">
+                        <button type="button" @click="forkFromCurrent">另存为新版本</button>
+                        <button
+                          type="button"
+                          :disabled="!activeBranch?.parentBranchId"
+                          @click="compareWithParent"
+                        >
+                          对比上一版
+                        </button>
+                        <button
+                          type="button"
+                          :disabled="!activeBranch?.parentBranchId"
+                          @click="mergeIntoParent"
+                        >
+                          采用当前版本
+                        </button>
                       </div>
                     </div>
-                    <div v-if="branchTreeItems.length === 0" class="session-empty">
-                      暂无历史版本
+
+                    <div class="branch-list">
+                      <div
+                        v-for="node in branchTreeItems"
+                        :key="node.branch.id"
+                        class="branch-item"
+                        :class="{ active: node.branch.id === activeBranch?.id }"
+                        :style="{ paddingLeft: `${12 + node.depth * 14}px` }"
+                        role="button"
+                        tabindex="0"
+                        @click="switchBranch(node.branch.id)"
+                        @keydown.enter.prevent="switchBranch(node.branch.id)"
+                      >
+                        <span
+                          class="branch-line"
+                          :style="{ opacity: node.depth > 0 ? 1 : 0 }"
+                        ></span>
+                        <div class="branch-content">
+                          <p>{{ node.branch.title }}</p>
+                          <small>{{ formatTime(node.branch.updatedAt) }}</small>
+                        </div>
+                      </div>
+                      <div v-if="branchTreeItems.length === 0" class="session-empty">
+                        暂无历史版本
+                      </div>
                     </div>
                   </div>
-                </div>
-                <el-button
-                  class="developer-full-button"
-                  size="small"
-                  @click="openDeveloperEvaluation"
-                  >打开效果评测</el-button
-                >
+                </section>
+
+                <details class="settings-subsection developer-subsection">
+                  <summary><span>开发者工具</span></summary>
+                  <el-button
+                    class="developer-full-button"
+                    size="small"
+                    @click="openDeveloperEvaluation"
+                    >打开效果评测</el-button
+                  >
+                </details>
               </div>
             </div>
           </details>
@@ -335,17 +366,17 @@
                   class="welcome-upload-button"
                   type="button"
                   :disabled="uploadingLegalFile"
-                  @click="openWelcomeFilePicker"
+                  @click="openLegalFilePicker"
                 >
                   <el-icon><UploadIcon /></el-icon>
                   <span>{{ uploadingLegalFile ? '上传中...' : '上传法律资料' }}</span>
                 </button>
                 <input
-                  ref="welcomeFileInput"
-                  class="welcome-file-input"
+                  ref="legalFileInput"
+                  class="legal-file-input"
                   type="file"
                   accept=".pdf,.txt,.doc,.docx,application/pdf,text/plain"
-                  @change="handleWelcomeFileSelected"
+                  @change="handleLegalFileSelected"
                 />
                 <small>支持 PDF / Word / TXT</small>
               </div>
@@ -582,20 +613,17 @@
             <div class="composer-footer">
               <div class="composer-left">
                 <div class="composer-controls">
-                  <el-select
-                    v-model="modelProfile"
-                    size="small"
-                    class="composer-quality-select"
-                    placement="top"
-                    aria-label="回答质量"
-                  >
-                    <el-option
-                      v-for="option in modelProfileOptions"
-                      :key="option.value"
-                      :label="option.label"
-                      :value="option.value"
-                    />
-                  </el-select>
+                  <el-tooltip content="添加文件" placement="top">
+                    <button
+                      class="composer-file-button"
+                      type="button"
+                      :disabled="uploadingLegalFile"
+                      aria-label="添加文件"
+                      @click="openLegalFilePicker"
+                    >
+                      <el-icon><UploadIcon /></el-icon>
+                    </button>
+                  </el-tooltip>
                   <button
                     type="button"
                     class="composer-toggle"
@@ -622,94 +650,24 @@
         </footer>
       </template>
 
-      <section v-else class="evaluation-page">
-        <aside class="eval-side-panel">
-          <div class="eval-panel-head">
-            <div>
-              <p class="section-label">检查集</p>
-              <strong>{{ evalDatasets.length }}</strong>
-            </div>
-          </div>
-
-          <div class="eval-dataset-list">
-            <button
-              v-for="dataset in evalDatasets"
-              :key="dataset.datasetId"
-              type="button"
-              :class="{ active: dataset.datasetId === evalSelectedDatasetId }"
-              @click="selectEvalDataset(dataset.datasetId)"
-            >
-              <span>{{ dataset.name }}</span>
-              <small>{{ dataset.caseCount }} 条 · {{ shortId(dataset.datasetId) }}</small>
-            </button>
-            <div v-if="!evalDatasets.length" class="session-empty">暂无检查集</div>
-          </div>
-
-          <div class="eval-create-panel">
-            <p class="section-label">创建检查集</p>
-            <el-input v-model="evalDatasetName" size="small" placeholder="检查集名称" />
-            <el-input v-model="evalDatasetDescription" size="small" placeholder="说明" />
-            <el-input
-              v-model="evalDatasetJson"
-              class="eval-json-input"
-              type="textarea"
-              :rows="11"
-              resize="none"
-              spellcheck="false"
-            />
-            <el-button
-              type="primary"
-              :loading="evalCreating"
-              :disabled="!canUseRemoteSync || !evalDatasetName.trim() || !evalDatasetJson.trim()"
-              @click="createEvalDatasetFromJson"
-              >创建检查集</el-button
-            >
-          </div>
-        </aside>
-
-        <section class="eval-main-panel">
-          <div class="eval-score-strip">
-            <div v-for="metric in evalMetricCards" :key="metric.key" class="eval-metric-card">
-              <span>{{ metric.label }}</span>
-              <strong>{{ metric.current }}</strong>
-              <small :class="metric.deltaClass">{{ metric.delta }}</small>
-            </div>
-          </div>
-
-          <div class="eval-run-grid">
-            <div class="eval-run-summary">
-              <p class="section-label">参考结果</p>
-              <strong>{{ evalBaselineRun?.runId || '暂无' }}</strong>
-              <span>{{ formatRunScore(evalBaselineRun?.metrics.runScore) }}</span>
-            </div>
-            <div class="eval-run-summary current">
-              <p class="section-label">当前结果</p>
-              <strong>{{ evalCurrentRun?.runId || '暂无' }}</strong>
-              <span>{{ formatRunScore(evalCurrentRun?.metrics.runScore) }}</span>
-            </div>
-          </div>
-
-          <el-table
-            :data="evalCurrentRun?.results ?? []"
-            class="eval-result-table"
-            height="100%"
-            empty-text="暂无评测结果"
-          >
-            <el-table-column prop="caseId" label="问题编号" min-width="120" />
-            <el-table-column prop="status" label="状态" width="110" />
-            <el-table-column label="得分" width="110">
-              <template #default="{ row }">{{ formatPercent(row.score) }}</template>
-            </el-table-column>
-            <el-table-column label="引用覆盖" width="120">
-              <template #default="{ row }">{{ formatPercent(row.citationCoverage) }}</template>
-            </el-table-column>
-            <el-table-column label="耗时" width="120">
-              <template #default="{ row }">{{ row.latencyMs }}ms</template>
-            </el-table-column>
-            <el-table-column prop="question" label="问题" min-width="280" show-overflow-tooltip />
-          </el-table>
-        </section>
-      </section>
+      <EvaluationPanel
+        v-else
+        v-model:eval-dataset-name="evalDatasetName"
+        v-model:eval-dataset-description="evalDatasetDescription"
+        v-model:eval-dataset-json="evalDatasetJson"
+        :eval-datasets="evalDatasets"
+        :eval-selected-dataset-id="evalSelectedDatasetId"
+        :eval-creating="evalCreating"
+        :can-use-remote-sync="canUseRemoteSync"
+        :eval-metric-cards="evalMetricCards"
+        :eval-baseline-run="evalBaselineRun"
+        :eval-current-run="evalCurrentRun"
+        :short-id="shortId"
+        :format-run-score="formatRunScore"
+        :format-percent="formatPercent"
+        @select-dataset="selectEvalDataset"
+        @create-dataset="createEvalDatasetFromJson"
+      />
     </main>
 
     <el-dialog
@@ -756,17 +714,24 @@ import sqlLang from 'highlight.js/lib/languages/sql';
 import typescriptLang from 'highlight.js/lib/languages/typescript';
 import xmlLang from 'highlight.js/lib/languages/xml';
 import yamlLang from 'highlight.js/lib/languages/yaml';
-import { ElMessage } from 'element-plus';
-import { Document as DocumentIcon, Upload as UploadIcon } from '@element-plus/icons-vue';
+import { ElMessage } from 'element-plus/es/components/message/index';
+import { ElMessageBox } from 'element-plus/es/components/message-box/index';
+import {
+  Document as DocumentIcon,
+  MoreFilled,
+  Upload as UploadIcon,
+} from '@element-plus/icons-vue';
 import { marked } from 'marked';
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   compareSessionBranches,
   createEvalDataset,
+  deleteTenantLibrary,
   exportEvalRunReport,
   fetchPdfFile,
   getEvalComparison,
   getTenantCostSummary,
+  listIngestionJobs,
   listEvalDatasets,
   markEvalRunBaseline,
   listSessionStates,
@@ -834,6 +799,16 @@ interface SessionRecord {
   branches: SessionBranch[];
 }
 
+interface TenantLibraryState {
+  activeSessionId?: string;
+  sessionSearch?: string;
+  workspaceFilter?: string;
+  workspaceIds: string[];
+  showArchivedSessions: boolean;
+  sessions: SessionRecord[];
+  evalSelectedDatasetId?: string;
+}
+
 interface BranchTreeItem {
   branch: SessionBranch;
   depth: number;
@@ -860,20 +835,16 @@ interface EvalMetricCard {
 const STORAGE_KEY = 'lexscope-agent-react-console-v1';
 const LEGACY_STORAGE_KEY = 'lexscope-agent-react-console';
 const DEFAULT_SYSTEM_MESSAGE = '请上传法律资料，或直接输入你想分析的问题。';
+const DEFAULT_TENANT_ID = 'public';
+const DEFAULT_TENANT_LABEL = '默认资料库';
 const DEFAULT_WORKSPACE = 'default';
 const DEFAULT_SERVICE_KEY = 'dev-admin-key-2026';
 const ESTIMATED_ROW_HEIGHT = 156;
 const OVERSCAN_COUNT = 8;
 const AUTO_CLOUD_SYNC_DELAY_MS = 1600;
 const AUTO_CLOUD_SYNC_ERROR_INTERVAL_MS = 60000;
-const modelProfileOptions = [
-  { label: '省钱模式', value: 'economy' },
-  { label: '均衡模式', value: 'balanced' },
-  { label: '高质量模式', value: 'quality' },
-  { label: '自动选择', value: 'ab_auto' },
-  { label: '高质量优先', value: 'quality_first' },
-  { label: '成本优先', value: 'cost_first' },
-];
+const PDF_INGESTION_POLL_INTERVAL_MS = 1200;
+const PDF_INGESTION_POLL_TIMEOUT_MS = 30000;
 const DEFAULT_EVAL_DATASET = [
   {
     caseId: 'rag_001',
@@ -899,6 +870,8 @@ const DEFAULT_EVAL_DATASET = [
     expectedKeywords: ['引用', '风险', '依据', '提示'],
   },
 ];
+
+const EvaluationPanel = defineAsyncComponent(() => import('./components/EvaluationPanel.vue'));
 
 hljs.registerLanguage('bash', bashLang);
 hljs.registerLanguage('java', javaLang);
@@ -1088,7 +1061,9 @@ function normalizeSession(raw: unknown): SessionRecord {
     id: typeof candidate.id === 'string' ? candidate.id : createChatId(),
     title: typeof candidate.title === 'string' ? candidate.title : '新对话',
     updatedAt: typeof candidate.updatedAt === 'number' ? candidate.updatedAt : Date.now(),
-    modelProfile: typeof candidate.modelProfile === 'string' ? candidate.modelProfile : 'balanced',
+    modelProfile: normalizeModelProfile(
+      typeof candidate.modelProfile === 'string' ? candidate.modelProfile : 'balanced',
+    ),
     streaming: Boolean(candidate.streaming ?? true),
     pinned: Boolean(candidate.pinned),
     archived: Boolean(candidate.archived),
@@ -1154,6 +1129,126 @@ function workspaceLabel(workspace: string): string {
   return workspace === DEFAULT_WORKSPACE ? '默认分组' : workspace;
 }
 
+function normalizeModelProfile(value: string | undefined): string {
+  const normalized = value?.trim().toLowerCase() ?? '';
+  if (normalized === 'quality_first' || normalized === 'quality-priority') {
+    return 'quality';
+  }
+  if (normalized === 'cost_first' || normalized === 'cost-priority') {
+    return 'economy';
+  }
+  if (normalized === 'economy' || normalized === 'balanced' || normalized === 'quality') {
+    return normalized;
+  }
+  return 'balanced';
+}
+
+function normalizeTenantId(value: string | undefined): string {
+  const trimmed = value?.trim() ?? '';
+  if (!trimmed || trimmed.toLowerCase() === DEFAULT_TENANT_ID || trimmed === DEFAULT_TENANT_LABEL) {
+    return DEFAULT_TENANT_ID;
+  }
+  return trimmed;
+}
+
+function tenantDisplayLabel(value: string | undefined): string {
+  return normalizeTenantId(value) === DEFAULT_TENANT_ID ? DEFAULT_TENANT_LABEL : normalizeTenantId(value);
+}
+
+function normalizeTenantIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  return raw
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => normalizeTenantId(item))
+    .filter(Boolean);
+}
+
+function normalizeWorkspaceIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  return raw
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => normalizeWorkspaceId(item))
+    .filter((item) => item && item !== DEFAULT_WORKSPACE);
+}
+
+function createEmptyTenantLibraryState(): TenantLibraryState {
+  const session = createSession();
+  return {
+    activeSessionId: session.id,
+    sessionSearch: '',
+    workspaceFilter: 'all',
+    workspaceIds: [],
+    showArchivedSessions: false,
+    sessions: [session],
+    evalSelectedDatasetId: '',
+  };
+}
+
+function normalizeTenantLibraryState(raw: unknown): TenantLibraryState {
+  const candidate = (raw ?? {}) as Record<string, unknown>;
+  const sessions = Array.isArray(candidate.sessions)
+    ? candidate.sessions.map((item) => normalizeSession(item))
+    : [];
+  const safeSessions = sessions.length > 0 ? sessions : [createSession()];
+  const activeSessionId =
+    typeof candidate.activeSessionId === 'string' &&
+    safeSessions.some((session) => session.id === candidate.activeSessionId)
+      ? candidate.activeSessionId
+      : safeSessions[0].id;
+
+  return {
+    activeSessionId,
+    sessionSearch: typeof candidate.sessionSearch === 'string' ? candidate.sessionSearch : '',
+    workspaceFilter: typeof candidate.workspaceFilter === 'string' ? candidate.workspaceFilter : 'all',
+    workspaceIds: normalizeWorkspaceIds(candidate.workspaceIds),
+    showArchivedSessions: Boolean(candidate.showArchivedSessions),
+    sessions: safeSessions,
+    evalSelectedDatasetId:
+      typeof candidate.evalSelectedDatasetId === 'string' ? candidate.evalSelectedDatasetId : '',
+  };
+}
+
+function legacyTenantLibraryState(raw: Record<string, unknown>): TenantLibraryState {
+  return normalizeTenantLibraryState({
+    activeSessionId: raw.activeSessionId,
+    sessionSearch: raw.sessionSearch,
+    workspaceFilter: raw.workspaceFilter,
+    workspaceIds: raw.workspaceIds,
+    showArchivedSessions: raw.showArchivedSessions,
+    sessions: raw.sessions,
+    evalSelectedDatasetId: raw.evalSelectedDatasetId,
+  });
+}
+
+function normalizeTenantLibraryStates(
+  raw: Record<string, unknown>,
+  currentTenantId: string,
+): Record<string, TenantLibraryState> {
+  const result: Record<string, TenantLibraryState> = {};
+  const rawLibraries =
+    raw.tenantLibraries && typeof raw.tenantLibraries === 'object'
+      ? (raw.tenantLibraries as Record<string, unknown>)
+      : {};
+
+  Object.entries(rawLibraries).forEach(([tenantId, state]) => {
+    const normalizedTenant = normalizeTenantId(tenantId);
+    result[normalizedTenant] = normalizeTenantLibraryState(state);
+  });
+
+  if (!result[currentTenantId]) {
+    result[currentTenantId] = legacyTenantLibraryState(raw);
+  }
+  if (!result[DEFAULT_TENANT_ID]) {
+    result[DEFAULT_TENANT_ID] =
+      currentTenantId === DEFAULT_TENANT_ID ? result[currentTenantId] : createEmptyTenantLibraryState();
+  }
+  return result;
+}
+
 function renderMarkdown(content: string): string {
   if (!content?.trim()) {
     return '<p>等待输出...</p>';
@@ -1168,35 +1263,37 @@ const cached = safeParse(localStorage.getItem(STORAGE_KEY));
 const legacy = safeParse(localStorage.getItem(LEGACY_STORAGE_KEY));
 const bootstrap = Object.keys(cached).length > 0 ? cached : legacy;
 const initialApiKey = DEFAULT_SERVICE_KEY;
+const initialTenantId = normalizeTenantId(bootstrap.tenantId as string | undefined);
+const initialTenantLibraryStates = normalizeTenantLibraryStates(bootstrap, initialTenantId);
+const initialTenantState =
+  initialTenantLibraryStates[initialTenantId] ?? createEmptyTenantLibraryState();
 
 const darkMode = ref(Boolean(bootstrap.darkMode));
 const activeView = ref<ConsoleView>('chat');
 const settingsVisible = ref(false);
 const apiKeyInput = ref(initialApiKey);
-const tenantInput = ref((bootstrap.tenantId as string | undefined) ?? 'public');
+const tenantInput = ref(initialTenantId);
+const tenantDraft = ref('');
+const tenantDeleting = ref(false);
+const tenantLibraryStates = ref<Record<string, TenantLibraryState>>(initialTenantLibraryStates);
+const tenantIds = ref<string[]>(
+  [...new Set([DEFAULT_TENANT_ID, initialTenantId, ...normalizeTenantIds(bootstrap.tenantIds), ...Object.keys(initialTenantLibraryStates).map(normalizeTenantId)])]
+    .filter(Boolean)
+    .sort((a, b) => tenantDisplayLabel(a).localeCompare(tenantDisplayLabel(b), 'zh-CN')),
+);
 const token = ref((bootstrap.token as string | undefined) ?? '');
 const refreshToken = ref((bootstrap.refreshToken as string | undefined) ?? '');
-const sessionSearch = ref((bootstrap.sessionSearch as string | undefined) ?? '');
-const workspaceFilter = ref((bootstrap.workspaceFilter as string | undefined) ?? 'all');
-const showArchivedSessions = ref(Boolean(bootstrap.showArchivedSessions));
-const workspaceIds = ref<string[]>(
-  Array.isArray(bootstrap.workspaceIds)
-    ? (bootstrap.workspaceIds as unknown[])
-        .filter((item): item is string => typeof item === 'string')
-        .map((item) => item.trim().toLowerCase())
-        .filter(Boolean)
-    : [],
-);
-const hasBootstrapSessions = Array.isArray(bootstrap.sessions) && bootstrap.sessions.length > 0;
+const sessionSearch = ref(initialTenantState.sessionSearch ?? '');
+const workspaceFilter = ref(initialTenantState.workspaceFilter ?? 'all');
+const showArchivedSessions = ref(Boolean(initialTenantState.showArchivedSessions));
+const workspaceIds = ref<string[]>([...initialTenantState.workspaceIds]);
 
 const sessions = ref<SessionRecord[]>(
-  hasBootstrapSessions
-    ? (bootstrap.sessions as unknown[]).map((item) => normalizeSession(item))
-    : [createSession()],
+  initialTenantState.sessions.length > 0 ? [...initialTenantState.sessions] : [createSession()],
 );
 
 const activeSessionId = ref(
-  (bootstrap.activeSessionId as string | undefined) ?? sessions.value[0].id,
+  initialTenantState.activeSessionId ?? sessions.value[0].id,
 );
 
 const activeSession = computed(() => {
@@ -1228,19 +1325,18 @@ const isStreamingResponse = ref(false);
 const hydrating = ref(true);
 const prompt = ref('');
 const messageContainer = ref<HTMLElement | null>(null);
-const welcomeFileInput = ref<HTMLInputElement | null>(null);
+const legalFileInput = ref<HTMLInputElement | null>(null);
 const currentAbortController = ref<AbortController | null>(null);
 const workspaceDraft = ref('');
 const editingMessageId = ref<string | null>(null);
 const editingMessageDraft = ref('');
 const streamPhase = ref<StreamPhase>('idle');
 const streamStatusDetail = ref('');
-const cloudSyncing = ref(false);
 const costSummary = ref<TenantCostSummary | null>(null);
 const answerFeedbackMap = ref<Record<string, number>>({});
 const answerFeedbackLoading = ref<Record<string, boolean>>({});
 const evalDatasets = ref<EvalDataset[]>([]);
-const evalSelectedDatasetId = ref((bootstrap.evalSelectedDatasetId as string | undefined) ?? '');
+const evalSelectedDatasetId = ref(initialTenantState.evalSelectedDatasetId ?? '');
 const evalComparison = ref<EvalComparison | null>(null);
 const evalLoading = ref(false);
 const evalCreating = ref(false);
@@ -1365,6 +1461,15 @@ const evalMetricCards = computed<EvalMetricCard[]>(() => {
     metricCard('avgLatencyMs', '平均耗时', current, baseline, 'ms', true),
     metricCard('failureRate', '失败率', current, baseline, 'percent', true),
   ];
+});
+
+const tenantOptions = computed(() => {
+  const options = new Set<string>([DEFAULT_TENANT_ID, normalizeTenantId(tenantInput.value)]);
+  tenantIds.value.forEach((tenantId) => options.add(normalizeTenantId(tenantId)));
+  Object.keys(tenantLibraryStates.value).forEach((tenantId) => options.add(normalizeTenantId(tenantId)));
+  return [...options].sort((a, b) =>
+    tenantDisplayLabel(a).localeCompare(tenantDisplayLabel(b), 'zh-CN'),
+  );
 });
 
 const workspaceOptions = computed(() => {
@@ -1641,14 +1746,45 @@ function scheduleStreamReset(): void {
   }, 1800);
 }
 
+function currentTenantLibraryState(): TenantLibraryState {
+  return {
+    activeSessionId: activeSessionId.value,
+    sessionSearch: sessionSearch.value,
+    workspaceFilter: workspaceFilter.value,
+    workspaceIds: [...workspaceIds.value],
+    showArchivedSessions: showArchivedSessions.value,
+    sessions: sessions.value,
+    evalSelectedDatasetId: evalSelectedDatasetId.value,
+  };
+}
+
+function saveCurrentTenantLibraryState(): void {
+  const tenant = normalizeTenantId(tenantInput.value);
+  tenantLibraryStates.value = {
+    ...tenantLibraryStates.value,
+    [tenant]: currentTenantLibraryState(),
+  };
+  rememberTenantIds([tenant]);
+}
+
+function tenantLibrariesForPersist(): Record<string, TenantLibraryState> {
+  return {
+    ...tenantLibraryStates.value,
+    [normalizeTenantId(tenantInput.value)]: currentTenantLibraryState(),
+  };
+}
+
 function persistState(): void {
+  const tenantLibraries = tenantLibrariesForPersist();
   localStorage.setItem(
     STORAGE_KEY,
     JSON.stringify({
       darkMode: darkMode.value,
       activeView: activeView.value,
       apiKey: apiKeyInput.value,
-      tenantId: tenantInput.value,
+      tenantId: normalizeTenantId(tenantInput.value),
+      tenantIds: tenantIds.value,
+      tenantLibraries,
       token: token.value,
       refreshToken: refreshToken.value,
       evalSelectedDatasetId: evalSelectedDatasetId.value,
@@ -1667,7 +1803,7 @@ function authContext() {
   return {
     token: apiKey ? undefined : token.value || undefined,
     apiKey,
-    tenantId: tenantInput.value.trim() || 'public',
+    tenantId: normalizeTenantId(tenantInput.value),
   };
 }
 
@@ -1702,11 +1838,33 @@ function prepareUploadPrompt(): void {
     '请将法律资料粘贴在这里，并在资料后写下你的问题。示例：请基于以下合同条款，分析主要风险并给出依据。';
 }
 
-function openWelcomeFilePicker(): void {
-  welcomeFileInput.value?.click();
+function openLegalFilePicker(): void {
+  legalFileInput.value?.click();
 }
 
-async function handleWelcomeFileSelected(event: Event): Promise<void> {
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
+}
+
+async function waitForPdfIngestion(chatIdValue: string, jobId?: string): Promise<void> {
+  const deadline = Date.now() + PDF_INGESTION_POLL_TIMEOUT_MS;
+  while (Date.now() <= deadline) {
+    const jobs = await listIngestionJobs(chatIdValue, authContext());
+    const job = jobId ? jobs.find((item) => item.jobId === jobId) : jobs[0];
+    if (job?.status === 'SUCCEEDED') {
+      return;
+    }
+    if (job?.status === 'FAILED') {
+      throw new Error(job.errorMessage || '资料入库失败');
+    }
+    await delay(PDF_INGESTION_POLL_INTERVAL_MS);
+  }
+  throw new Error('资料仍在处理中，请稍后再提问');
+}
+
+async function handleLegalFileSelected(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = '';
@@ -1740,8 +1898,9 @@ async function processLegalFile(file: File): Promise<void> {
 
   uploadingLegalFile.value = true;
   try {
+    let uploadResult: Awaited<ReturnType<typeof uploadLegalFile>>;
     try {
-      await uploadLegalFile(chatId.value, file, authContext());
+      uploadResult = await uploadLegalFile(chatId.value, file, authContext());
     } catch (error) {
       if (!isAuthConfigurationError(error) || effectiveApiKey.value === DEFAULT_SERVICE_KEY) {
         throw error;
@@ -1750,9 +1909,11 @@ async function processLegalFile(file: File): Promise<void> {
       token.value = '';
       refreshToken.value = '';
       persistState();
-      await uploadLegalFile(chatId.value, file, authContext());
+      uploadResult = await uploadLegalFile(chatId.value, file, authContext());
     }
-    const hint = `已收到《${fileName}》。你可以直接输入想分析的问题。`;
+    ElMessage.info('资料已上传，正在解析入库');
+    await waitForPdfIngestion(chatId.value, uploadResult.job?.jobId);
+    const hint = `《${fileName}》已完成入库。你可以直接输入想分析的问题。`;
     if (messages.value.length === 1 && messages.value[0].content === DEFAULT_SYSTEM_MESSAGE) {
       messages.value[0].content = hint;
     } else {
@@ -1762,7 +1923,7 @@ async function processLegalFile(file: File): Promise<void> {
     persistState();
     scheduleAutoCloudSync();
     await scrollToBottom(true);
-    ElMessage.success('资料已上传，可以开始提问');
+    ElMessage.success('资料已入库，可以开始提问');
   } catch (error) {
     showUploadError(error);
   } finally {
@@ -1906,6 +2067,12 @@ function friendlyErrorMessage(error: unknown, fallback: string): string {
   if (detail.includes('timeout') || detail.includes('timed out')) {
     return '模型响应超时，请稍后重试。';
   }
+  if (detail.includes('资料仍在处理中') || detail.includes('ingestion status')) {
+    return '资料仍在处理中，请稍后再提问。';
+  }
+  if (detail.includes('资料入库失败')) {
+    return '资料解析入库失败，请换一个 PDF 文件再试。';
+  }
   if (detail.includes('stream') || detail.includes('sse')) {
     return '实时输出连接失败，请稍后重试，或切换为单次输出。';
   }
@@ -1927,6 +2094,12 @@ function uploadErrorMessage(error: unknown): string {
   }
   if (detail.includes('http 401') || detail.includes('http 403')) {
     return '上传权限校验失败，已使用默认上传配置，请刷新页面后再试。';
+  }
+  if (detail.includes('资料仍在处理中') || detail.includes('ingestion status')) {
+    return '资料仍在处理中，请稍后再提问。';
+  }
+  if (detail.includes('资料入库失败')) {
+    return '资料解析入库失败，请换一个 PDF 文件再试。';
   }
   return '资料上传失败，请换一个 PDF 文件再试。';
 }
@@ -2164,6 +2337,20 @@ function normalizeWorkspaceId(value: string): string {
   return value.trim().toLowerCase() || DEFAULT_WORKSPACE;
 }
 
+function rememberTenantIds(values: string[]): void {
+  const next = new Set(tenantIds.value.map(normalizeTenantId));
+  values.forEach((value) => {
+    const normalized = normalizeTenantId(value);
+    if (normalized) {
+      next.add(normalized);
+    }
+  });
+  next.add(DEFAULT_TENANT_ID);
+  tenantIds.value = [...next].sort((a, b) =>
+    tenantDisplayLabel(a).localeCompare(tenantDisplayLabel(b), 'zh-CN'),
+  );
+}
+
 function rememberWorkspaceIds(values: string[]): void {
   const next = new Set(workspaceIds.value.map(normalizeWorkspaceId));
   values.forEach((value) => {
@@ -2197,6 +2384,14 @@ function scheduleAutoCloudSync(sessionId = activeSessionId.value): void {
 function clearPendingAutoCloudSync(sessionId: string): void {
   pendingAutoCloudSyncSessionIds.delete(sessionId);
   if (pendingAutoCloudSyncSessionIds.size === 0 && autoCloudSyncTimer) {
+    window.clearTimeout(autoCloudSyncTimer);
+    autoCloudSyncTimer = null;
+  }
+}
+
+function clearAllPendingAutoCloudSync(): void {
+  pendingAutoCloudSyncSessionIds.clear();
+  if (autoCloudSyncTimer) {
     window.clearTimeout(autoCloudSyncTimer);
     autoCloudSyncTimer = null;
   }
@@ -2316,9 +2511,6 @@ async function loadSessionsFromCloud(options?: { silent?: boolean } | Event): Pr
     }
     return;
   }
-  if (!silent) {
-    cloudSyncing.value = true;
-  }
   try {
     const page = await listSessionStates(authContext(), {
       page: 1,
@@ -2341,21 +2533,15 @@ async function loadSessionsFromCloud(options?: { silent?: boolean } | Event): Pr
     if (!silent) {
       showFriendlyError(error, '记录同步失败');
     }
-  } finally {
-    if (!silent) {
-      cloudSyncing.value = false;
-    }
   }
 }
 
-async function syncActiveSessionToCloud(): Promise<void> {
+async function saveActiveSessionSnapshotSilently(): Promise<void> {
   if (!canUseRemoteSync.value) {
-    ElMessage.warning(FRIENDLY_CONFIGURATION_ERROR);
     return;
   }
   syncCurrentSessionBranch();
   clearPendingAutoCloudSync(activeSession.value.id);
-  cloudSyncing.value = true;
   try {
     const saved = await saveSessionState(
       activeSession.value as unknown as SessionState,
@@ -2371,11 +2557,8 @@ async function syncActiveSessionToCloud(): Promise<void> {
     loadSession(normalized.id);
     persistState();
     await refreshCostSummary();
-    ElMessage.success('当前记录已保存');
   } catch (error) {
     showFriendlyError(error, '记录保存失败');
-  } finally {
-    cloudSyncing.value = false;
   }
 }
 
@@ -2484,6 +2667,31 @@ function removeSession(sessionId: string): void {
   persistState();
 }
 
+async function handleSessionMenuCommand(command: string): Promise<void> {
+  const separatorIndex = command.indexOf(':');
+  if (separatorIndex <= 0) {
+    return;
+  }
+
+  const action = command.slice(0, separatorIndex);
+  const sessionId = command.slice(separatorIndex + 1);
+  if (!getSession(sessionId)) {
+    return;
+  }
+
+  if (action === 'pin') {
+    await toggleSessionPin(sessionId);
+    return;
+  }
+  if (action === 'archive') {
+    await toggleSessionArchive(sessionId);
+    return;
+  }
+  if (action === 'delete') {
+    removeSession(sessionId);
+  }
+}
+
 async function toggleSessionPin(sessionId: string): Promise<void> {
   const session = getSession(sessionId);
   if (!session) {
@@ -2527,6 +2735,135 @@ async function toggleSessionArchive(sessionId: string): Promise<void> {
   await saveSessionSnapshotToCloud(session, '归档同步失败');
 }
 
+function isEmptyTenantLibraryState(state: TenantLibraryState): boolean {
+  return state.sessions.every((session) =>
+    session.branches.every((branch) =>
+      branch.messages.every(
+        (message) => message.role === 'assistant' && message.content === DEFAULT_SYSTEM_MESSAGE,
+      ),
+    ),
+  );
+}
+
+function applyTenantLibraryState(tenantId: string): TenantLibraryState {
+  const tenant = normalizeTenantId(tenantId);
+  const state = tenantLibraryStates.value[tenant] ?? createEmptyTenantLibraryState();
+  tenantLibraryStates.value = {
+    ...tenantLibraryStates.value,
+    [tenant]: state,
+  };
+
+  sessionSearch.value = state.sessionSearch ?? '';
+  workspaceFilter.value = state.workspaceFilter ?? 'all';
+  workspaceIds.value = [...state.workspaceIds];
+  showArchivedSessions.value = Boolean(state.showArchivedSessions);
+  sessions.value = state.sessions.length > 0 ? [...state.sessions] : [createSession()];
+  activeSessionId.value =
+    state.activeSessionId && sessions.value.some((session) => session.id === state.activeSessionId)
+      ? state.activeSessionId
+      : sessions.value[0].id;
+  evalSelectedDatasetId.value = state.evalSelectedDatasetId ?? '';
+  evalDatasets.value = [];
+  evalComparison.value = null;
+  loadSession(activeSessionId.value);
+  return state;
+}
+
+async function switchTenantLibrary(value: string): Promise<void> {
+  const nextTenant = normalizeTenantId(value);
+  if (nextTenant === normalizeTenantId(tenantInput.value)) {
+    return;
+  }
+  if (sending.value || isStreamingResponse.value) {
+    ElMessage.warning('请等待当前回答完成后再切换资料库');
+    return;
+  }
+
+  syncCurrentSessionBranch();
+  saveCurrentTenantLibraryState();
+  clearAllPendingAutoCloudSync();
+  tenantInput.value = nextTenant;
+  rememberTenantIds([nextTenant]);
+  const targetState = applyTenantLibraryState(nextTenant);
+  persistState();
+  await refreshCostSummary();
+  if (canUseRemoteSync.value && isEmptyTenantLibraryState(targetState)) {
+    await loadSessionsFromCloud({ silent: true });
+  }
+}
+
+function createTenantLibrary(): void {
+  const rawValue = tenantDraft.value.trim();
+  if (!rawValue) {
+    return;
+  }
+  const tenant = normalizeTenantId(rawValue);
+  saveCurrentTenantLibraryState();
+  rememberTenantIds([tenant]);
+  if (!tenantLibraryStates.value[tenant]) {
+    tenantLibraryStates.value = {
+      ...tenantLibraryStates.value,
+      [tenant]: createEmptyTenantLibraryState(),
+    };
+  }
+  tenantDraft.value = '';
+  void switchTenantLibrary(tenant);
+}
+
+async function deleteCurrentTenantLibrary(): Promise<void> {
+  const tenant = normalizeTenantId(tenantInput.value);
+  const label = tenantDisplayLabel(tenant);
+  const actionLabel = tenant === DEFAULT_TENANT_ID ? '清空默认资料库' : '删除资料库';
+
+  try {
+    const { value } = await ElMessageBox.prompt(
+      `这会删除「${label}」里的会话、上传资料、引用向量、评测和用量数据。请输入「${label}」或「${tenant}」确认。`,
+      actionLabel,
+      {
+        confirmButtonText: actionLabel,
+        cancelButtonText: '取消',
+        inputPlaceholder: label,
+        type: 'warning',
+        inputValidator: (inputValue) => {
+          const normalized = inputValue.trim();
+          return normalized === label || normalized === tenant || '确认值不匹配';
+        },
+      },
+    );
+    if (value.trim() !== label && value.trim() !== tenant) {
+      return;
+    }
+  } catch {
+    return;
+  }
+
+  tenantDeleting.value = true;
+  try {
+    const result = await deleteTenantLibrary(tenant, tenant, authContext());
+    clearAllPendingAutoCloudSync();
+    const nextStates = { ...tenantLibraryStates.value };
+    if (tenant === DEFAULT_TENANT_ID) {
+      nextStates[DEFAULT_TENANT_ID] = createEmptyTenantLibraryState();
+    } else {
+      delete nextStates[tenant];
+      tenantIds.value = tenantIds.value.filter((item) => normalizeTenantId(item) !== tenant);
+    }
+    tenantLibraryStates.value = nextStates;
+    tenantInput.value = DEFAULT_TENANT_ID;
+    rememberTenantIds([DEFAULT_TENANT_ID]);
+    applyTenantLibraryState(DEFAULT_TENANT_ID);
+    persistState();
+    await refreshCostSummary();
+    ElMessage.success(
+      `资料库已清理：${result.deletedVectorChunks} 个资料片段，${result.deletedFiles} 个上传文件`,
+    );
+  } catch (error) {
+    showFriendlyError(error, '资料库删除失败');
+  } finally {
+    tenantDeleting.value = false;
+  }
+}
+
 function createWorkspace(): void {
   const rawValue = workspaceDraft.value.trim();
   if (!rawValue) {
@@ -2540,6 +2877,45 @@ function createWorkspace(): void {
   workspaceDraft.value = '';
   persistState();
   scheduleAutoCloudSync();
+}
+
+async function deleteCurrentWorkspace(): Promise<void> {
+  const workspace = activeWorkspaceId.value || DEFAULT_WORKSPACE;
+  if (workspace === DEFAULT_WORKSPACE) {
+    ElMessage.info('默认分组不能删除');
+    return;
+  }
+
+  try {
+    await ElMessageBox.confirm(
+      `删除「${workspaceLabel(workspace)}」不会删除问答记录，里面的记录会移到默认分组。`,
+      '删除分组',
+      {
+        confirmButtonText: '删除分组',
+        cancelButtonText: '取消',
+        type: 'warning',
+      },
+    );
+  } catch {
+    return;
+  }
+
+  syncCurrentSessionBranch();
+  const affectedSessionIds: string[] = [];
+  sessions.value.forEach((session) => {
+    if (session.workspaceId === workspace) {
+      session.workspaceId = DEFAULT_WORKSPACE;
+      session.updatedAt = Date.now();
+      affectedSessionIds.push(session.id);
+    }
+  });
+  workspaceIds.value = workspaceIds.value.filter((item) => item !== workspace);
+  if (workspaceFilter.value === workspace) {
+    workspaceFilter.value = 'all';
+  }
+  persistState();
+  affectedSessionIds.forEach((sessionId) => scheduleAutoCloudSync(sessionId));
+  ElMessage.success('分组已删除，记录已移到默认分组');
 }
 
 function switchBranch(branchId: string): void {
@@ -2598,7 +2974,7 @@ async function compareWithParent(): Promise<void> {
   }
   syncCurrentSessionBranch();
   try {
-    await syncActiveSessionToCloud();
+    await saveActiveSessionSnapshotSilently();
     const result = await compareSessionBranches(
       activeSession.value.id,
       {
@@ -2627,7 +3003,7 @@ async function mergeIntoParent(): Promise<void> {
   }
   syncCurrentSessionBranch();
   try {
-    await syncActiveSessionToCloud();
+    await saveActiveSessionSnapshotSilently();
     const result = await mergeSessionBranches(
       activeSession.value.id,
       {
@@ -3022,7 +3398,7 @@ async function handleLogin(): Promise<void> {
   authLoading.value = true;
   try {
     apiKeyInput.value = effectiveApiKey.value;
-    tenantInput.value = tenantInput.value.trim() || 'public';
+    tenantInput.value = normalizeTenantId(tenantInput.value);
     token.value = '';
     refreshToken.value = '';
     persistState();
@@ -3037,7 +3413,7 @@ async function handleLogin(): Promise<void> {
 
 function clearAuth(): void {
   apiKeyInput.value = DEFAULT_SERVICE_KEY;
-  tenantInput.value = 'public';
+  void switchTenantLibrary(DEFAULT_TENANT_ID);
   token.value = '';
   refreshToken.value = '';
   costSummary.value = null;
@@ -3326,7 +3702,7 @@ onMounted(() => {
 
   if (canUseRemoteSync.value) {
     void refreshCostSummary();
-    if (!hasBootstrapSessions) {
+    if (isEmptyTenantLibraryState(currentTenantLibraryState())) {
       void loadSessionsFromCloud({ silent: true });
     }
   }
@@ -3590,6 +3966,10 @@ h1 {
 .session-panel {
   padding: 0;
   background: transparent;
+  min-height: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
 }
 
 .history-settings {
@@ -3631,32 +4011,49 @@ h1 {
   gap: 8px;
 }
 
+.session-list {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  gap: 2px;
+  padding-right: 2px;
+  scrollbar-width: thin;
+}
+
 .session-item {
-  border: 1px solid var(--ui-border);
+  position: relative;
+  border: 1px solid transparent;
   border-radius: 8px;
-  padding: 8px;
-  background: var(--ui-card);
+  padding: 8px 34px 8px 9px;
+  background: transparent;
   cursor: pointer;
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  transition: border-color 160ms ease;
+  align-items: center;
+  min-height: 48px;
+  transition:
+    background 160ms ease,
+    border-color 160ms ease;
 }
 
 .session-item:hover,
 .session-item.active {
-  border-color: var(--ui-accent);
+  background: var(--ui-panel);
+}
+
+.session-item.active {
+  border-color: var(--ui-border);
 }
 
 .session-content {
   min-width: 0;
+  width: 100%;
 }
 
 .session-title-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
 }
 
 .session-title {
@@ -3675,28 +4072,54 @@ h1 {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  display: flex;
+  gap: 7px;
+}
+
+.session-meta-row span:not(:first-child)::before {
+  content: "";
+  display: inline-block;
+  width: 3px;
+  height: 3px;
+  margin: 0 6px 2px 0;
+  border-radius: 999px;
+  background: var(--ui-soft);
 }
 
 .session-actions {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease;
 }
 
-.session-actions button {
+.session-item:hover .session-actions,
+.session-item.active .session-actions,
+.session-actions:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.session-menu-button {
+  width: 28px;
+  height: 28px;
   border: 0;
+  border-radius: 6px;
+  display: inline-grid;
+  place-items: center;
   background: transparent;
   color: var(--ui-muted);
-  border-radius: 6px;
-  padding: 2px 4px;
-  font-size: 11px;
-  font-weight: 500;
   cursor: pointer;
 }
 
-.session-actions button:hover {
+.session-menu-button:hover,
+.session-menu-button:focus-visible {
   color: var(--ui-accent);
   background: var(--ui-accent-tint);
+  outline: none;
 }
 
 .branch-head-actions button {
@@ -3708,15 +4131,6 @@ h1 {
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
-}
-
-.session-actions .danger {
-  color: #9f6b50;
-}
-
-.session-actions .danger:hover {
-  color: #8b4513;
-  background: #f7ebe6;
 }
 
 .session-empty {
@@ -3825,6 +4239,63 @@ h1 {
   min-width: 0;
 }
 
+.settings-subsection {
+  min-width: 0;
+  display: grid;
+  gap: 10px;
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--ui-border-soft);
+}
+
+.settings-subsection:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.settings-subsection-title {
+  margin: 0;
+  color: var(--ui-text);
+  font-size: 13px;
+  font-weight: 750;
+  line-height: 1.4;
+}
+
+.settings-helper {
+  margin-top: -4px;
+  color: var(--ui-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.developer-subsection {
+  padding-top: 0;
+}
+
+.developer-subsection summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  list-style: none;
+  color: var(--ui-text);
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.developer-subsection summary::-webkit-details-marker {
+  display: none;
+}
+
+.developer-subsection summary::after {
+  content: "⌄";
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+
+.developer-subsection[open] summary::after {
+  transform: rotate(180deg);
+}
+
 .developer-field {
   min-width: 0;
   display: grid;
@@ -3840,6 +4311,10 @@ h1 {
 .developer-control,
 .developer-full-button {
   width: 100%;
+}
+
+.developer-full-button + .developer-full-button {
+  margin-left: 0;
 }
 
 .developer-switch-row {
@@ -4099,7 +4574,7 @@ h2 {
   opacity: 0.72;
 }
 
-.welcome-file-input {
+.legal-file-input {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -4600,183 +5075,6 @@ h2 {
   font-size: 13px;
 }
 
-.evaluation-page {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
-  gap: 14px;
-  padding: 14px;
-}
-
-.eval-side-panel,
-.eval-main-panel {
-  min-height: 0;
-  border: 1px solid var(--ui-border);
-  border-radius: 8px;
-  background: var(--ui-card);
-}
-
-.eval-side-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 12px;
-}
-
-.eval-panel-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.eval-panel-head strong {
-  display: block;
-  margin-top: 4px;
-  font-size: 22px;
-}
-
-.eval-dataset-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  max-height: 260px;
-  overflow-y: auto;
-}
-
-.eval-dataset-list button {
-  width: 100%;
-  border: 1px solid var(--ui-border);
-  border-radius: 8px;
-  padding: 9px 10px;
-  text-align: left;
-  color: var(--ui-text);
-  background: var(--ui-panel);
-  cursor: pointer;
-}
-
-.eval-dataset-list button.active {
-  border-color: var(--ui-accent);
-  box-shadow: inset 0 0 0 1px #d0dce9;
-}
-
-.eval-dataset-list span,
-.eval-dataset-list small {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.eval-dataset-list span {
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.eval-dataset-list small {
-  margin-top: 4px;
-  color: var(--ui-muted);
-}
-
-.eval-create-panel {
-  display: grid;
-  gap: 8px;
-}
-
-.eval-json-input :deep(.el-textarea__inner) {
-  font-family: var(--ui-mono);
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-.eval-main-panel {
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
-  gap: 12px;
-  padding: 12px;
-}
-
-.eval-score-strip {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(112px, 1fr));
-  gap: 8px;
-}
-
-.eval-metric-card {
-  border: 1px solid var(--ui-border);
-  border-radius: 8px;
-  padding: 10px;
-  background: var(--ui-panel);
-  min-width: 0;
-}
-
-.eval-metric-card span,
-.eval-metric-card small {
-  display: block;
-  font-size: 11px;
-  color: var(--ui-muted);
-}
-
-.eval-metric-card strong {
-  display: block;
-  margin: 7px 0 4px;
-  font-size: 22px;
-  line-height: 1;
-}
-
-.eval-metric-card .good {
-  color: var(--ui-accent);
-}
-
-.eval-metric-card .bad {
-  color: #8b4513;
-}
-
-.eval-metric-card .neutral {
-  color: var(--ui-muted);
-}
-
-.eval-run-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-.eval-run-summary {
-  border: 1px solid var(--ui-border);
-  border-radius: 8px;
-  padding: 10px;
-  background: var(--ui-panel);
-}
-
-.eval-run-summary.current {
-  border-color: var(--ui-accent);
-}
-
-.eval-run-summary strong,
-.eval-run-summary span {
-  display: block;
-  margin-top: 6px;
-}
-
-.eval-run-summary strong {
-  font-size: 13px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.eval-run-summary span {
-  font-size: 22px;
-  font-weight: 800;
-}
-
-.eval-result-table {
-  min-height: 0;
-  border-radius: 10px;
-  overflow: hidden;
-}
-
 .composer-shell {
   position: sticky;
   bottom: 0;
@@ -4820,15 +5118,39 @@ h2 {
   flex-wrap: wrap;
 }
 
-.composer-quality-select {
-  width: 124px;
-}
-
-.composer-quality-select :deep(.el-select__wrapper) {
-  min-height: 30px;
+.composer-file-button {
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--ui-border);
   border-radius: 999px;
   background: var(--ui-panel);
-  box-shadow: 0 0 0 1px var(--ui-border) inset;
+  color: var(--ui-muted);
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  cursor: pointer;
+  transition:
+    background 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    opacity 160ms ease;
+}
+
+.composer-file-button .el-icon {
+  font-size: 15px;
+}
+
+.composer-file-button:hover:not(:disabled),
+.composer-file-button:focus-visible {
+  color: var(--ui-accent);
+  background: var(--ui-accent-tint);
+  border-color: #d0dce9;
+  outline: none;
+}
+
+.composer-file-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.62;
 }
 
 .composer-toggle {
@@ -5015,9 +5337,6 @@ h2 {
     grid-template-columns: 300px minmax(0, 1fr);
   }
 
-  .eval-score-strip {
-    grid-template-columns: repeat(3, minmax(112px, 1fr));
-  }
 }
 
 @media (max-width: 980px) {
@@ -5050,14 +5369,6 @@ h2 {
     position: static;
   }
 
-  .evaluation-page {
-    grid-template-columns: 1fr;
-  }
-
-  .eval-dataset-list {
-    max-height: 180px;
-  }
-
   .composer-shell {
     position: static;
   }
@@ -5071,15 +5382,6 @@ h2 {
 
   .head-actions {
     justify-content: flex-start;
-  }
-
-  .evaluation-page {
-    padding: 12px;
-  }
-
-  .eval-score-strip,
-  .eval-run-grid {
-    grid-template-columns: 1fr;
   }
 
   .welcome-block,

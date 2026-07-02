@@ -9,7 +9,8 @@ LexScope Agent 是一个面向民商事法律场景的案例分析与法规检�
 | 目标 | 文档 |
 |---|---|
 | 了解项目 | [项目 README](../README.md) |
-| 新开 Codex 窗口继续维护 | [Codex 交接指南](CODEX_HANDOFF.md) |
+| 新开 Codex 窗口继续维护 | [Codex 交接指南](项目跟随/Codex交接指南.md) |
+| 查看法律化改造规划 | [法律化改造总纲](项目跟随/法律化改造总纲.md) / [下一阶段法律业务细纲](项目跟随/下一阶段法律业务细纲.md) |
 | 本地运行 | [快速开始](getting-started.md) |
 | 体验演示流程 | [演示脚本](demo-script.md) |
 | 手动调用接口 | [API 示例](api-recipes.md) |

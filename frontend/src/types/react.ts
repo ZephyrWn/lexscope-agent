@@ -66,6 +66,30 @@ export interface AuthContext {
   tenantId?: string;
 }
 
+export interface IngestionJob {
+  jobId: string;
+  chatId: string;
+  sourceName?: string;
+  status: 'PENDING' | 'RUNNING' | 'RETRY' | 'SUCCEEDED' | 'FAILED' | string;
+  attemptCount?: number;
+  maxRetries?: number;
+  errorMessage?: string;
+  traceId?: string;
+  queueBackend?: string;
+  createdAt?: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+export interface TenantLibraryDeleteResult {
+  tenantId: string;
+  deletedRows: Record<string, number>;
+  deletedFiles: number;
+  failedFiles: number;
+  deletedVectorChunks: number;
+  vectorBackupPath?: string;
+}
+
 export interface SessionMessage {
   id: string;
   role: 'user' | 'assistant';

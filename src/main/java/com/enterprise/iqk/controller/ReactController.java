@@ -1,9 +1,9 @@
 package com.enterprise.iqk.controller;
 
+import com.enterprise.iqk.agent.workflow.WorkflowReactAgentService;
 import com.enterprise.iqk.domain.vo.ReactChatRequestVO;
 import com.enterprise.iqk.domain.vo.ReactChatResponseVO;
 import com.enterprise.iqk.repository.ChatHistoryRepository;
-import com.enterprise.iqk.service.ReactAgentService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
 import org.springframework.util.StringUtils;
@@ -17,12 +17,12 @@ import reactor.core.publisher.Flux;
 @RequestMapping("/ai/react")
 @RequiredArgsConstructor
 public class ReactController {
-    private final ReactAgentService reactAgentService;
+    private final WorkflowReactAgentService workflowReactAgentService;
     private final ChatHistoryRepository chatHistoryRepository;
 
     @PostMapping(value = "/chat", produces = MediaType.APPLICATION_JSON_VALUE)
     public ReactChatResponseVO chat(@RequestBody ReactChatRequestVO request) {
-        ReactChatResponseVO response = reactAgentService.chat(request);
+        ReactChatResponseVO response = workflowReactAgentService.chat(request);
         if (StringUtils.hasText(response.getChatId())) {
             chatHistoryRepository.save("react", response.getChatId());
         }
@@ -34,6 +34,6 @@ public class ReactController {
         if (request != null && StringUtils.hasText(request.getChatId())) {
             chatHistoryRepository.save("react", request.getChatId());
         }
-        return reactAgentService.stream(request);
+        return workflowReactAgentService.stream(request);
     }
 }

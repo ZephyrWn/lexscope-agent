@@ -18,6 +18,8 @@ if (-not (Test-Path -LiteralPath (Join-Path $RepoRoot ".env.demo"))) {
     Fail ".env.demo was not found. Nothing was removed; create .env.demo before using this project workflow."
 }
 
+$env:COMPOSE_PROJECT_NAME = "knowledgeops-agent"
+
 Write-Host "[stop] Stopping Docker Compose services without deleting volumes..." -ForegroundColor Cyan
 & docker compose --env-file ".env.demo" down
 if ($LASTEXITCODE -ne 0) {
