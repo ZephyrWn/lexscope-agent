@@ -70,6 +70,39 @@ LexScope Agent 是一个面向中文民商事法律场景的智能问答系统�
 - 示例：`docs(process): add codex handoff guide`。
 - 如果代码修复和流程文档能独立回滚，可以拆成两个 commit；否则用一个清晰 commit。
 
+### GitHub 推送失败补救步骤
+
+如果本地 commit 已经成功，但 `git push origin main` 因为 GitHub 443 连接失败、连接重置或超时没有推上去，不要重复提交，也不要改代码。先确认本地和远端状态：
+
+```powershell
+git status -sb
+git log --oneline --decorate -3
+```
+
+如果看到 `main...origin/main [ahead 1]`，说明只是本地领先远端，commit 还在本机。再读取 Windows 当前用户代理配置并确认端口监听：
+
+```powershell
+$p = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+"ProxyEnable=$($p.ProxyEnable)"
+"ProxyServer=$($p.ProxyServer)"
+Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort -eq 7897 }
+```
+
+确认代理可用后，优先用临时 Git 代理推送，不默认写入全局 Git proxy：
+
+```powershell
+git -c http.proxy=http://127.0.0.1:7897 -c https.proxy=http://127.0.0.1:7897 push origin main
+```
+
+推送后再次确认：
+
+```powershell
+git status -sb
+git log --oneline --decorate -3
+```
+
+只有用户明确要求长期配置代理时，才考虑 `git config --global http.proxy ...`；普通补救优先使用单次命令，避免影响其他仓库。
+
 ## 常用验证
 
 前端改动优先验证：
