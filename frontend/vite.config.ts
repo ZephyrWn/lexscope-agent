@@ -59,6 +59,14 @@ export default defineConfig({
           proxy.on('proxyReq', applyDemoHeaders);
         }
       },
+      '/api/ai/legal/': {
+        target: 'http://localhost:8080',
+        changeOrigin: true,
+        rewrite: (requestPath) => requestPath.replace(/^\/api/, ''),
+        configure: (proxy) => {
+          proxy.on('proxyReq', applyDemoHeaders);
+        }
+      },
       '/api': {
         target: 'http://localhost:8080',
         changeOrigin: true,

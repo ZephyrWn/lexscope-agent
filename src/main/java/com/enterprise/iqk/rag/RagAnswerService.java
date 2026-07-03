@@ -1,6 +1,7 @@
 package com.enterprise.iqk.rag;
 
 import com.enterprise.iqk.config.properties.RagProperties;
+import com.enterprise.iqk.constants.LegalAnswerTemplate;
 import com.enterprise.iqk.constants.SystemConstants;
 import com.enterprise.iqk.llm.ModelRouter;
 import com.enterprise.iqk.security.TenantContext;
@@ -59,9 +60,9 @@ public class RagAnswerService {
             if (retrieved == null || retrieved.isEmpty()) {
                 pipelineOutcome = "empty";
                 return RagResult.builder()
-                        .answer("没有在当前知识库中检索到可用内容。")
+                        .answer(LegalAnswerTemplate.insufficientEvidenceAnswer(prompt))
                         .citations(List.of())
-                        .evidence(List.of("未检索到匹配文档，请先上传资料或调整检索词。"))
+                        .evidence(List.of("当前知识库依据不足：未检索到匹配文档，请先上传资料或调整检索词。"))
                         .build();
             }
 
@@ -78,7 +79,7 @@ public class RagAnswerService {
                     .options(ChatOptions.builder().model(decision.model())
                             .temperature(ragProperties.getTemperature()).build())
                     .system(SystemConstants.RAG_ANSWER_SYSTEM)
-                    .user("用户问题:%n%s%n%n上下文:%n%s%n".formatted(prompt, context))
+                    .user("用户问题:%n%s%n%n上下文:%n%s%n%n请按固定“实务研判报告”结构回答；依据不足处明确写出“当前知识库依据不足”。%n".formatted(prompt, context))
                     .advisors(a -> a.param(CHAT_MEMORY_CONVERSATION_ID_KEY, conversationId))
                     .call()
                     .content();
@@ -301,7 +302,7 @@ public class RagAnswerService {
                 .replaceAll("(?im)^\\s*\\[?\\d*\\]?\\s*source\\s*=.*(?:chunk|chunk_index)\\s*=.*$", "")
                 .replaceAll("(?i)source\\s*=\\s*[^,，\\n]+[,，]\\s*(?:chunk|chunk_index)\\s*=\\s*[^\\s，,。；;]+", "")
                 .trim();
-        return cleaned.replaceAll("(?is)\\n{2,}(?:---\\s*)?(引用来源|参考来源)[:：].*$", "").trim();
+        return cleaned;
     }
 
     private String emptyIfBlank(String value) {

@@ -207,6 +207,16 @@ public class WorkspaceRuntime implements AgentRuntime {
         if (!isAllowedCommand(command)) {
             return Map.of("status", "error", "message", "command is not allowed");
         }
+        if (isPwdCommand(command) && isWindows()) {
+            String stdout = workspaceRoot.toString() + System.lineSeparator();
+            return Map.of(
+                    "exitCode", 0,
+                    "stdout", stdout,
+                    "stderr", "",
+                    "output", stdout,
+                    "truncated", false
+            );
+        }
         int defaultTimeout = Math.max(1, harnessProperties.getWorkspace().getCommandTimeoutSeconds());
         int timeoutSeconds = Math.min(Math.max(intVal(input.get("timeoutSeconds"), defaultTimeout), 1), 30);
         ProcessBuilder builder = new ProcessBuilder(command);
@@ -319,6 +329,14 @@ public class WorkspaceRuntime implements AgentRuntime {
                     || token.startsWith("-D"));
         }
         return false;
+    }
+
+    private boolean isPwdCommand(List<String> command) {
+        return command.size() == 1 && "pwd".equals(command.get(0));
+    }
+
+    private boolean isWindows() {
+        return System.getProperty("os.name", "").toLowerCase().contains("win");
     }
 
     private int maxCommandOutputBytes() {

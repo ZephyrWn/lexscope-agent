@@ -8,16 +8,19 @@ import com.enterprise.iqk.domain.vo.BranchCompareResultVO;
 import com.enterprise.iqk.domain.vo.BranchMergeResultVO;
 import com.enterprise.iqk.domain.vo.PagedResult;
 import com.enterprise.iqk.mapper.AgentSessionStateMapper;
+import com.enterprise.iqk.mapper.ConversationMapper;
 import com.enterprise.iqk.security.TenantContext;
+import com.enterprise.iqk.util.ConversationIdHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -28,7 +31,16 @@ import java.util.concurrent.ThreadLocalRandom;
 @Service
 @RequiredArgsConstructor
 public class AgentSessionService {
+    private static final List<String> SESSION_CONVERSATION_TYPES = List.of(
+            "react",
+            "chat",
+            "pdf",
+            "legal",
+            "service"
+    );
+
     private final AgentSessionStateMapper agentSessionStateMapper;
+    private final ConversationMapper conversationMapper;
     private final ObjectMapper objectMapper;
 
     public PagedResult<AgentSessionStateVO> list(String tenantId,
@@ -69,6 +81,7 @@ public class AgentSessionService {
         LocalDateTime now = LocalDateTime.now();
 
         AgentSessionStateVO state = normalizeSessionPayload(normalizedSessionId, payload);
+        LocalDateTime stateUpdatedAt = epochMillisToLocalDateTime(state.getUpdatedAt(), now);
         String serialized = writeJson(state);
 
         AgentSessionStateRecord existing = agentSessionStateMapper.findByTenantAndSessionId(tenant, normalizedSessionId);
@@ -85,7 +98,7 @@ public class AgentSessionService {
                     .activeBranchId(state.getActiveBranchId())
                     .sessionPayload(serialized)
                     .createdAt(now)
-                    .updatedAt(now)
+                    .updatedAt(stateUpdatedAt)
                     .build();
             agentSessionStateMapper.insert(inserted);
         } else {
@@ -97,7 +110,7 @@ public class AgentSessionService {
             existing.setArchived(Boolean.TRUE.equals(state.getArchived()) ? 1 : 0);
             existing.setActiveBranchId(state.getActiveBranchId());
             existing.setSessionPayload(serialized);
-            existing.setUpdatedAt(now);
+            existing.setUpdatedAt(stateUpdatedAt);
             agentSessionStateMapper.updateById(existing);
         }
         return get(tenant, normalizedSessionId);
@@ -123,6 +136,21 @@ public class AgentSessionService {
         AgentSessionStateVO state = get(tenant, sessionId);
         state.setArchived(archived);
         return upsert(tenant, sessionId, state);
+    }
+
+    public void delete(String tenantId, String sessionId) {
+        if (!StringUtils.hasText(sessionId)) {
+            throw new IllegalArgumentException("session id is required");
+        }
+        String tenant = TenantContext.normalize(tenantId);
+        String normalizedSessionId = sessionId.trim();
+        agentSessionStateMapper.deleteByTenantAndSessionId(tenant, normalizedSessionId);
+        for (String type : SESSION_CONVERSATION_TYPES) {
+            conversationMapper.deleteByTenantAndConversationId(
+                    tenant,
+                    ConversationIdHelper.build(type, normalizedSessionId)
+            );
+        }
     }
 
     public BranchCompareResultVO compareBranches(String tenantId, String sessionId, String sourceBranchId, String targetBranchId) {
@@ -226,7 +254,7 @@ public class AgentSessionService {
         payload.setPinned(Objects.equals(record.getPinned(), 1));
         payload.setArchived(Objects.equals(record.getArchived(), 1));
         payload.setActiveBranchId(defaultText(record.getActiveBranchId(), payload.getActiveBranchId()));
-        payload.setUpdatedAt(record.getUpdatedAt() == null ? System.currentTimeMillis() : record.getUpdatedAt().atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli());
+        payload.setUpdatedAt(record.getUpdatedAt() == null ? System.currentTimeMillis() : record.getUpdatedAt().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli());
         payload.setBranches(payload.getBranches() == null ? new ArrayList<>() : payload.getBranches());
         return payload;
     }
@@ -363,6 +391,13 @@ public class AgentSessionService {
 
     private String buildMergedBranchId() {
         return "branch-merge-" + System.currentTimeMillis() + "-" + ThreadLocalRandom.current().nextInt(100000);
+    }
+
+    private LocalDateTime epochMillisToLocalDateTime(Long value, LocalDateTime fallback) {
+        if (value == null) {
+            return fallback;
+        }
+        return LocalDateTime.ofInstant(Instant.ofEpochMilli(value), ZoneId.systemDefault());
     }
 
     private int sizeOf(List<?> list) {

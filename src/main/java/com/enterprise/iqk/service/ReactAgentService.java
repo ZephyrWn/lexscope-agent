@@ -2,6 +2,7 @@ package com.enterprise.iqk.service;
 
 import com.enterprise.iqk.agent.harness.AgentAction;
 import com.enterprise.iqk.agent.harness.AgentHarnessService;
+import com.enterprise.iqk.constants.LegalAnswerTemplate;
 import com.enterprise.iqk.domain.vo.ReactChatRequestVO;
 import com.enterprise.iqk.domain.vo.ReactChatResponseVO;
 import com.enterprise.iqk.domain.vo.ReactTraceStepVO;
@@ -38,6 +39,10 @@ import java.util.concurrent.atomic.AtomicReference;
 @RequiredArgsConstructor
 public class ReactAgentService {
     private static final int MAX_STEPS = 4;
+    private static final String FAST_ANSWER_SYSTEM =
+            "你是法律智能问答助手，请用中文给出结构化、审慎、可追溯的初步法律研判。";
+    private static final String FINAL_ANSWER_SYSTEM =
+            "你是 LexScope Agent，请结合研判轨迹和观察信息给出专业、审慎、可追溯的民商法实务研判报告。";
 
     private final AgentHarnessService agentHarnessService;
     private final ChatClient chatClient;
@@ -68,7 +73,7 @@ public class ReactAgentService {
             ReasonDecision decision = reason(request, rollingContext, trace, routeDecision, tenantId);
 
             if ("finish".equals(decision.action())) {
-                String answer = StringUtils.hasText(decision.answer())
+                String answer = hasStructuredAnswer(decision)
                         ? decision.answer()
                         : summarizeAnswer(request, trace, rollingContext, routeDecision, tenantId);
                 Map<String, Object> observation = new LinkedHashMap<>();
@@ -146,7 +151,7 @@ public class ReactAgentService {
                                     .actionInput(decision.actionInput())
                                     .observation(observation)
                                     .build());
-                            directAnswer = emptyIfBlank(decision.answer());
+                            directAnswer = hasStructuredAnswer(decision) ? emptyIfBlank(decision.answer()) : "";
                             break;
                         }
 
@@ -168,7 +173,7 @@ public class ReactAgentService {
                     Flux<String> answerSourceFlux = StringUtils.hasText(directAnswer)
                             ? streamAnswerChunks(directAnswer)
                             : callModelStream(
-                            "你是 LexScope Agent，请结合研判轨迹和观察信息给出专业、审慎、可追溯的民商法分析。",
+                            FINAL_ANSWER_SYSTEM,
                             buildFinalPrompt(request, trace, rollingContext),
                             routeDecision,
                             tenantId,
@@ -239,6 +244,10 @@ public class ReactAgentService {
                 You are a ReAct planner for LexScope Agent, a civil and commercial law case analysis and regulation retrieval assistant.
                 Prefer rag_search when the user asks about cases, statutes, contracts, legal rules, citations, PDF documents, or knowledge base evidence.
                 You must choose exactly one action for the next step.
+                If you choose finish for a legal answer, the answer field must follow the fixed Chinese legal report structure below; otherwise leave answer empty and let the final writer draft it.
+                %n
+                Fixed legal report requirements:
+                %s
                 %n
                 Allowed actions:
                 - query_school
@@ -263,6 +272,7 @@ public class ReactAgentService {
                 %n
                 Existing trace:
                 %s%n""".formatted(
+                LegalAnswerTemplate.finalAnswerInstruction(),
                 request.getPrompt(),
                 emptyIfBlank(rollingContext),
                 toJson(trace)
@@ -322,7 +332,7 @@ public class ReactAgentService {
                               ModelRouter.ModelRouteDecision routeDecision,
                               String tenantId) {
         String answer = callModel(
-                "你是法律智能问答助手，请用中文给出简明、审慎、可执行的初步法律解释。",
+                FAST_ANSWER_SYSTEM,
                 buildFastAnswerPrompt(request),
                 routeDecision,
                 tenantId,
@@ -339,7 +349,7 @@ public class ReactAgentService {
                                           AtomicReference<String> outcomeRef) {
         StringBuilder answerBuilder = new StringBuilder();
         return callModelStream(
-                "你是法律智能问答助手，请用中文给出简明、审慎、可执行的初步法律解释。",
+                FAST_ANSWER_SYSTEM,
                 buildFastAnswerPrompt(request),
                 routeDecision,
                 tenantId,
@@ -367,11 +377,10 @@ public class ReactAgentService {
                 用户问题:
                 %s
 
-                请直接回答这个普通法律问题，要求：
-                1. 先给出简明结论；
-                2. 再说明关键判断因素；
-                3. 不要编造具体法条编号、案号或引用来源；
-                4. 如果需要结合材料才能判断，请提醒用户补充合同、判决书或其他法律资料。
+                请用 3-5 句中文简明回答这个普通法律概念或规则问题。
+                不要输出“实务研判报告”，不要使用 11 段报告标题。
+                如果缺少具体案情，请只说明一般理解，并提示用户补充事实后再做具体判断。
+                不得编造法条、案例编号、法院名称、裁判观点或引用来源。
                 """.formatted(emptyIfBlank(request.getPrompt()));
     }
 
@@ -383,7 +392,7 @@ public class ReactAgentService {
         String finalPrompt = buildFinalPrompt(request, trace, rollingContext);
         try {
             String answer = callModel(
-                    "你是 LexScope Agent，请结合研判轨迹和观察信息给出专业、审慎、可追溯的民商法分析。",
+                    FINAL_ANSWER_SYSTEM,
                     finalPrompt,
                     routeDecision,
                     tenantId,
@@ -411,8 +420,10 @@ public class ReactAgentService {
                 观察上下文:
                 %s
                 %n
-                请输出最终中文答案，要求结构清晰、依据可追溯；必要时按“事实、争议焦点、裁判规则、法律依据、风险提示”组织。
-                %n""".formatted(request.getPrompt(), toJson(trace), emptyIfBlank(rollingContext));
+                请输出最终中文答案，默认按固定“实务研判报告”结构组织。即使依据不足，也保留对应标题并明确说明“当前知识库依据不足”。
+
+                %s
+                %n""".formatted(request.getPrompt(), toJson(trace), emptyIfBlank(rollingContext), LegalAnswerTemplate.finalAnswerInstruction());
     }
 
     private ModelRouter.ModelRouteDecision resolveRouteDecision(String requestedProfile,
@@ -617,7 +628,7 @@ public class ReactAgentService {
 
         if (containsAny(safePrompt, "没有答案", "没有的内容", "知识库里没有", "上下文不足")) {
             String answer = """
-                    当法律知识库没有匹配上下文时，我会明确说明“当前没有检索到可用依据”，并建议补充案例材料、法条范围或调整检索关键词。
+                    当法律知识库没有匹配上下文时，我会明确说明“当前知识库依据不足”，并建议补充案例材料、法条范围或调整检索关键词。
                     我不会虚构法条、案号、裁判观点或引用来源。
                     """;
             return new ReasonDecision(
@@ -766,28 +777,11 @@ public class ReactAgentService {
         return emptyIfBlank(answer)
                 .replaceAll("(?im)^\\s*\\[?\\d*\\]?\\s*source\\s*=.*(?:chunk|chunk_index)\\s*=.*$", "")
                 .replaceAll("(?i)source\\s*=\\s*[^,，\\n]+[,，]\\s*(?:chunk|chunk_index)\\s*=\\s*[^\\s，,。；;]+", "")
-                .replaceAll("(?is)\\n{2,}(?:---\\s*)?(引用来源|参考来源)[:：].*$", "")
                 .trim();
     }
 
-    private String attachCitationFooter(String answer, List<String> citations) {
-        String safeAnswer = emptyIfBlank(answer);
-        if (citations == null || citations.isEmpty()) {
-            return safeAnswer;
-        }
-        if (safeAnswer.contains("引用来源")) {
-            return safeAnswer;
-        }
-
-        StringBuilder builder = new StringBuilder(safeAnswer.trim());
-        if (builder.length() > 0) {
-            builder.append("\n\n");
-        }
-        builder.append("引用来源:\n");
-        for (int i = 0; i < citations.size(); i++) {
-            builder.append("[").append(i + 1).append("] ").append(citations.get(i)).append("\n");
-        }
-        return builder.toString().trim();
+    private boolean hasStructuredAnswer(ReasonDecision decision) {
+        return decision != null && LegalAnswerTemplate.containsAllSectionTitles(decision.answer());
     }
 
     private String emptyIfBlank(String value) {

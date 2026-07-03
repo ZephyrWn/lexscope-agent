@@ -9,6 +9,7 @@ import com.enterprise.iqk.domain.vo.PagedResult;
 import com.enterprise.iqk.security.TenantContext;
 import com.enterprise.iqk.service.AgentSessionService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -60,6 +61,12 @@ public class AgentSessionController {
                                            @PathVariable("sessionId") String sessionId,
                                            @RequestParam("value") boolean value) {
         return agentSessionService.setArchived(tenantId, sessionId, value);
+    }
+
+    @DeleteMapping("/{sessionId}")
+    public void delete(@RequestHeader(value = TenantContext.TENANT_HEADER, required = false) String tenantId,
+                       @PathVariable("sessionId") String sessionId) {
+        agentSessionService.delete(tenantId, sessionId);
     }
 
     @PostMapping("/{sessionId}/branches/compare")

@@ -35,8 +35,7 @@
 
       <section class="session-panel">
         <div class="section-head">
-          <p class="section-label">我的记录</p>
-          <span class="section-meta">{{ filteredSessions.length }}/{{ sessionCount }}</span>
+          <p class="section-label">记录</p>
         </div>
         <div class="session-list">
           <div
@@ -59,14 +58,14 @@
                 <span v-if="session.archived">归档</span>
               </p>
             </div>
-            <div class="session-actions">
+            <div class="session-actions" @click.stop @mousedown.stop>
               <el-dropdown
                 trigger="click"
                 placement="bottom-end"
                 @click.stop
                 @command="handleSessionMenuCommand"
               >
-                <button class="session-menu-button" type="button" aria-label="记录操作">
+                <button class="session-menu-button" type="button" aria-label="记录操作" @click.stop>
                   <el-icon><MoreFilled /></el-icon>
                 </button>
                 <template #dropdown>
@@ -726,6 +725,7 @@ import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, r
 import {
   compareSessionBranches,
   createEvalDataset,
+  deleteSessionState,
   deleteTenantLibrary,
   exportEvalRunReport,
   fetchPdfFile,
@@ -806,6 +806,7 @@ interface TenantLibraryState {
   workspaceIds: string[];
   showArchivedSessions: boolean;
   sessions: SessionRecord[];
+  deletedSessionIds: string[];
   evalSelectedDatasetId?: string;
 }
 
@@ -1175,6 +1176,20 @@ function normalizeWorkspaceIds(raw: unknown): string[] {
     .filter((item) => item && item !== DEFAULT_WORKSPACE);
 }
 
+function normalizeSessionIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  return [
+    ...new Set(
+      raw
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
 function createEmptyTenantLibraryState(): TenantLibraryState {
   const session = createSession();
   return {
@@ -1184,14 +1199,19 @@ function createEmptyTenantLibraryState(): TenantLibraryState {
     workspaceIds: [],
     showArchivedSessions: false,
     sessions: [session],
+    deletedSessionIds: [],
     evalSelectedDatasetId: '',
   };
 }
 
 function normalizeTenantLibraryState(raw: unknown): TenantLibraryState {
   const candidate = (raw ?? {}) as Record<string, unknown>;
+  const deletedIds = normalizeSessionIds(candidate.deletedSessionIds);
+  const deletedIdSet = new Set(deletedIds);
   const sessions = Array.isArray(candidate.sessions)
-    ? candidate.sessions.map((item) => normalizeSession(item))
+    ? candidate.sessions
+        .map((item) => normalizeSession(item))
+        .filter((session) => !deletedIdSet.has(session.id))
     : [];
   const safeSessions = sessions.length > 0 ? sessions : [createSession()];
   const activeSessionId =
@@ -1207,6 +1227,7 @@ function normalizeTenantLibraryState(raw: unknown): TenantLibraryState {
     workspaceIds: normalizeWorkspaceIds(candidate.workspaceIds),
     showArchivedSessions: Boolean(candidate.showArchivedSessions),
     sessions: safeSessions,
+    deletedSessionIds: deletedIds,
     evalSelectedDatasetId:
       typeof candidate.evalSelectedDatasetId === 'string' ? candidate.evalSelectedDatasetId : '',
   };
@@ -1220,6 +1241,7 @@ function legacyTenantLibraryState(raw: Record<string, unknown>): TenantLibrarySt
     workspaceIds: raw.workspaceIds,
     showArchivedSessions: raw.showArchivedSessions,
     sessions: raw.sessions,
+    deletedSessionIds: raw.deletedSessionIds,
     evalSelectedDatasetId: raw.evalSelectedDatasetId,
   });
 }
@@ -1364,6 +1386,7 @@ let autoCloudSyncTimer: number | null = null;
 let autoCloudSyncInFlight = false;
 let lastAutoCloudSyncErrorAt = 0;
 const pendingAutoCloudSyncSessionIds = new Set<string>();
+const deletedSessionIds = new Set<string>(initialTenantState.deletedSessionIds ?? []);
 
 const welcomePrompts = [
   '这份合同有哪些风险？',
@@ -1437,8 +1460,6 @@ const followUpRules = [
   },
 ];
 
-const sessionCount = computed(() => sessions.value.length);
-
 const effectiveApiKey = computed(() => apiKeyInput.value.trim() || DEFAULT_SERVICE_KEY);
 const canUseRemoteSync = computed(() => Boolean(effectiveApiKey.value || token.value));
 
@@ -1499,6 +1520,10 @@ const orderedSessions = computed(() =>
 const filteredSessions = computed(() => {
   const keyword = sessionSearch.value.trim().toLowerCase();
   return orderedSessions.value.filter((session) => {
+    if (deletedSessionIds.has(session.id)) {
+      return false;
+    }
+
     if (!showArchivedSessions.value && session.archived) {
       return false;
     }
@@ -1754,6 +1779,7 @@ function currentTenantLibraryState(): TenantLibraryState {
     workspaceIds: [...workspaceIds.value],
     showArchivedSessions: showArchivedSessions.value,
     sessions: sessions.value,
+    deletedSessionIds: [...deletedSessionIds],
     evalSelectedDatasetId: evalSelectedDatasetId.value,
   };
 }
@@ -1765,6 +1791,16 @@ function saveCurrentTenantLibraryState(): void {
     [tenant]: currentTenantLibraryState(),
   };
   rememberTenantIds([tenant]);
+}
+
+function replaceDeletedSessionIds(values: string[]): void {
+  deletedSessionIds.clear();
+  values.forEach((value) => {
+    const id = value.trim();
+    if (id) {
+      deletedSessionIds.add(id);
+    }
+  });
 }
 
 function tenantLibrariesForPersist(): Record<string, TenantLibraryState> {
@@ -1919,7 +1955,7 @@ async function processLegalFile(file: File): Promise<void> {
     } else {
       messages.value.push(createMessage('assistant', hint));
     }
-    syncCurrentSessionBranch();
+    syncCurrentSessionBranch({ touchUpdatedAt: true });
     persistState();
     scheduleAutoCloudSync();
     await scrollToBottom(true);
@@ -2373,7 +2409,7 @@ function armAutoCloudSyncTimer(): void {
 }
 
 function scheduleAutoCloudSync(sessionId = activeSessionId.value): void {
-  if (hydrating.value || !canUseRemoteSync.value || !sessionId) {
+  if (hydrating.value || !canUseRemoteSync.value || !sessionId || deletedSessionIds.has(sessionId)) {
     return;
   }
 
@@ -2394,6 +2430,14 @@ function clearAllPendingAutoCloudSync(): void {
   if (autoCloudSyncTimer) {
     window.clearTimeout(autoCloudSyncTimer);
     autoCloudSyncTimer = null;
+  }
+}
+
+async function waitForAutoCloudSyncIdle(): Promise<void> {
+  while (autoCloudSyncInFlight) {
+    await new Promise<void>((resolve) => {
+      window.setTimeout(resolve, 50);
+    });
   }
 }
 
@@ -2431,6 +2475,10 @@ async function flushAutoCloudSyncQueue(): Promise<void> {
     }
 
     for (const sessionId of sessionIds) {
+      if (deletedSessionIds.has(sessionId)) {
+        continue;
+      }
+
       const session = getSession(sessionId);
       if (!session) {
         continue;
@@ -2440,7 +2488,7 @@ async function flushAutoCloudSyncQueue(): Promise<void> {
       try {
         const saved = await saveSessionState(session as unknown as SessionState, authContext());
         const current = getSession(sessionId);
-        if (!current) {
+        if (!current || deletedSessionIds.has(sessionId)) {
           continue;
         }
         if (current.updatedAt > snapshotUpdatedAt) {
@@ -2449,6 +2497,9 @@ async function flushAutoCloudSyncQueue(): Promise<void> {
         }
 
         const normalized = normalizeRemoteSession(saved);
+        if (deletedSessionIds.has(normalized.id)) {
+          continue;
+        }
         rememberWorkspaceIds([normalized.workspaceId]);
         const index = sessions.value.findIndex((item) => item.id === normalized.id);
         if (index >= 0) {
@@ -2478,14 +2529,20 @@ async function saveSessionSnapshotToCloud(
   session: SessionRecord,
   failureContext: string,
 ): Promise<void> {
-  if (!canUseRemoteSync.value) {
+  if (!canUseRemoteSync.value || deletedSessionIds.has(session.id)) {
     return;
   }
 
   clearPendingAutoCloudSync(session.id);
   try {
     const saved = await saveSessionState(session as unknown as SessionState, authContext());
+    if (deletedSessionIds.has(session.id)) {
+      return;
+    }
     const normalized = normalizeRemoteSession(saved);
+    if (deletedSessionIds.has(normalized.id)) {
+      return;
+    }
     rememberWorkspaceIds([normalized.workspaceId]);
     const index = sessions.value.findIndex((item) => item.id === normalized.id);
     if (index >= 0) {
@@ -2503,8 +2560,13 @@ async function saveSessionSnapshotToCloud(
   }
 }
 
-async function loadSessionsFromCloud(options?: { silent?: boolean } | Event): Promise<void> {
+async function loadSessionsFromCloud(
+  options?: { silent?: boolean; replaceWhenEmpty?: boolean } | Event,
+): Promise<void> {
   const silent = Boolean(options && 'silent' in options && options.silent);
+  const replaceWhenEmpty = Boolean(
+    options && 'replaceWhenEmpty' in options && options.replaceWhenEmpty,
+  );
   if (!canUseRemoteSync.value) {
     if (!silent) {
       ElMessage.warning(FRIENDLY_CONFIGURATION_ERROR);
@@ -2517,8 +2579,26 @@ async function loadSessionsFromCloud(options?: { silent?: boolean } | Event): Pr
       pageSize: 200,
       includeArchived: true,
     });
-    if (Array.isArray(page.items) && page.items.length > 0) {
-      sessions.value = page.items.map((item) => normalizeRemoteSession(item));
+    if (Array.isArray(page.items)) {
+      const remoteSessions = page.items
+        .map((item) => normalizeRemoteSession(item))
+        .filter((session) => !deletedSessionIds.has(session.id));
+      if (remoteSessions.length === 0) {
+        if (replaceWhenEmpty) {
+          clearAllPendingAutoCloudSync();
+          const emptySession = createSession();
+          sessions.value = [emptySession];
+          loadSession(emptySession.id);
+        }
+        persistState();
+        await refreshCostSummary();
+        if (!silent) {
+          ElMessage.success('已同步记录');
+        }
+        return;
+      }
+
+      sessions.value = remoteSessions;
       rememberWorkspaceIds(sessions.value.map((session) => session.workspaceId));
       const current =
         sessions.value.find((item) => item.id === activeSessionId.value) ?? sessions.value[0];
@@ -2540,6 +2620,9 @@ async function saveActiveSessionSnapshotSilently(): Promise<void> {
   if (!canUseRemoteSync.value) {
     return;
   }
+  if (deletedSessionIds.has(activeSession.value.id)) {
+    return;
+  }
   syncCurrentSessionBranch();
   clearPendingAutoCloudSync(activeSession.value.id);
   try {
@@ -2548,6 +2631,9 @@ async function saveActiveSessionSnapshotSilently(): Promise<void> {
       authContext(),
     );
     const normalized = normalizeRemoteSession(saved);
+    if (deletedSessionIds.has(normalized.id)) {
+      return;
+    }
     const index = sessions.value.findIndex((item) => item.id === normalized.id);
     if (index >= 0) {
       sessions.value[index] = normalized;
@@ -2570,7 +2656,7 @@ function getBranch(session: SessionRecord, branchId: string): SessionBranch | un
   return session.branches.find((branch) => branch.id === branchId);
 }
 
-function syncCurrentSessionBranch(): void {
+function syncCurrentSessionBranch(options: { touchUpdatedAt?: boolean } = {}): void {
   const session = getSession(activeSessionId.value);
   if (!session) {
     return;
@@ -2586,7 +2672,6 @@ function syncCurrentSessionBranch(): void {
 
   branch.messages = [...messages.value];
   branch.traceSteps = [...traceSteps.value];
-  branch.updatedAt = Date.now();
 
   const firstUser = branch.messages.find((item) => item.role === 'user');
   if (firstUser?.content?.trim()) {
@@ -2594,7 +2679,11 @@ function syncCurrentSessionBranch(): void {
     session.title = deriveTitle(firstUser.content);
   }
 
-  session.updatedAt = Date.now();
+  if (options.touchUpdatedAt) {
+    const now = Date.now();
+    branch.updatedAt = now;
+    session.updatedAt = now;
+  }
 }
 
 function loadSession(sessionId: string): void {
@@ -2649,22 +2738,53 @@ function createAndSwitchSession(): void {
   scheduleAutoCloudSync(previousSessionId);
 }
 
-function removeSession(sessionId: string): void {
-  if (sessions.value.length <= 1) {
-    ElMessage.warning('至少保留一条记录');
+function removeSessionLocally(sessionId: string): void {
+  const remaining = sessions.value.filter((item) => item.id !== sessionId);
+  if (remaining.length === sessions.value.length) {
     return;
   }
 
-  syncCurrentSessionBranch();
-  const filtered = sessions.value.filter((item) => item.id !== sessionId);
-  sessions.value = filtered;
+  deletedSessionIds.add(sessionId);
+  clearPendingAutoCloudSync(sessionId);
+  sessions.value = remaining.length > 0 ? remaining : [createSession()];
 
-  if (activeSessionId.value === sessionId) {
-    const next = filtered.find((item) => !item.archived) ?? filtered[0];
+  if (activeSessionId.value === sessionId || !getSession(activeSessionId.value)) {
+    let next = sessions.value.find((item) => !item.archived) ?? sessions.value[0];
+    if (!showArchivedSessions.value && next.archived) {
+      next = createSession();
+      sessions.value.unshift(next);
+    }
     loadSession(next.id);
   }
 
   persistState();
+}
+
+async function deleteSession(sessionId: string): Promise<void> {
+  if (!getSession(sessionId)) {
+    return;
+  }
+
+  const wasAlreadyMarkedDeleted = deletedSessionIds.has(sessionId);
+  clearPendingAutoCloudSync(sessionId);
+  deletedSessionIds.add(sessionId);
+
+  if (canUseRemoteSync.value) {
+    try {
+      await waitForAutoCloudSyncIdle();
+      await deleteSessionState(sessionId, authContext());
+    } catch (error) {
+      if (!wasAlreadyMarkedDeleted) {
+        deletedSessionIds.delete(sessionId);
+      }
+      persistState();
+      showFriendlyError(error, '记录删除失败');
+      return;
+    }
+  }
+
+  removeSessionLocally(sessionId);
+  ElMessage.success('记录已删除');
 }
 
 async function handleSessionMenuCommand(command: string): Promise<void> {
@@ -2688,7 +2808,7 @@ async function handleSessionMenuCommand(command: string): Promise<void> {
     return;
   }
   if (action === 'delete') {
-    removeSession(sessionId);
+    await deleteSession(sessionId);
   }
 }
 
@@ -2701,7 +2821,6 @@ async function toggleSessionPin(sessionId: string): Promise<void> {
     syncCurrentSessionBranch();
   }
   session.pinned = !session.pinned;
-  session.updatedAt = Date.now();
   persistState();
   await saveSessionSnapshotToCloud(session, '置顶同步失败');
 }
@@ -2716,7 +2835,6 @@ async function toggleSessionArchive(sessionId: string): Promise<void> {
   }
 
   session.archived = !session.archived;
-  session.updatedAt = Date.now();
 
   if (session.archived && !showArchivedSessions.value && activeSessionId.value === sessionId) {
     const next =
@@ -2735,29 +2853,17 @@ async function toggleSessionArchive(sessionId: string): Promise<void> {
   await saveSessionSnapshotToCloud(session, '归档同步失败');
 }
 
-function isEmptyTenantLibraryState(state: TenantLibraryState): boolean {
-  return state.sessions.every((session) =>
-    session.branches.every((branch) =>
-      branch.messages.every(
-        (message) => message.role === 'assistant' && message.content === DEFAULT_SYSTEM_MESSAGE,
-      ),
-    ),
-  );
-}
-
 function applyTenantLibraryState(tenantId: string): TenantLibraryState {
   const tenant = normalizeTenantId(tenantId);
   const state = tenantLibraryStates.value[tenant] ?? createEmptyTenantLibraryState();
-  tenantLibraryStates.value = {
-    ...tenantLibraryStates.value,
-    [tenant]: state,
-  };
+  replaceDeletedSessionIds(state.deletedSessionIds ?? []);
+  const visibleSessions = state.sessions.filter((session) => !deletedSessionIds.has(session.id));
 
   sessionSearch.value = state.sessionSearch ?? '';
   workspaceFilter.value = state.workspaceFilter ?? 'all';
   workspaceIds.value = [...state.workspaceIds];
   showArchivedSessions.value = Boolean(state.showArchivedSessions);
-  sessions.value = state.sessions.length > 0 ? [...state.sessions] : [createSession()];
+  sessions.value = visibleSessions.length > 0 ? [...visibleSessions] : [createSession()];
   activeSessionId.value =
     state.activeSessionId && sessions.value.some((session) => session.id === state.activeSessionId)
       ? state.activeSessionId
@@ -2766,7 +2872,13 @@ function applyTenantLibraryState(tenantId: string): TenantLibraryState {
   evalDatasets.value = [];
   evalComparison.value = null;
   loadSession(activeSessionId.value);
-  return state;
+
+  const appliedState = currentTenantLibraryState();
+  tenantLibraryStates.value = {
+    ...tenantLibraryStates.value,
+    [tenant]: appliedState,
+  };
+  return appliedState;
 }
 
 async function switchTenantLibrary(value: string): Promise<void> {
@@ -2784,11 +2896,14 @@ async function switchTenantLibrary(value: string): Promise<void> {
   clearAllPendingAutoCloudSync();
   tenantInput.value = nextTenant;
   rememberTenantIds([nextTenant]);
-  const targetState = applyTenantLibraryState(nextTenant);
+  applyTenantLibraryState(nextTenant);
   persistState();
   await refreshCostSummary();
-  if (canUseRemoteSync.value && isEmptyTenantLibraryState(targetState)) {
-    await loadSessionsFromCloud({ silent: true });
+  if (canUseRemoteSync.value) {
+    await loadSessionsFromCloud({
+      silent: true,
+      replaceWhenEmpty: true,
+    });
   }
 }
 
@@ -2905,7 +3020,6 @@ async function deleteCurrentWorkspace(): Promise<void> {
   sessions.value.forEach((session) => {
     if (session.workspaceId === workspace) {
       session.workspaceId = DEFAULT_WORKSPACE;
-      session.updatedAt = Date.now();
       affectedSessionIds.push(session.id);
     }
   });
@@ -3389,7 +3503,7 @@ function clearConversation(): void {
   prompt.value = '';
   streamPhase.value = 'idle';
   streamStatusDetail.value = '';
-  syncCurrentSessionBranch();
+  syncCurrentSessionBranch({ touchUpdatedAt: true });
   persistState();
   scheduleAutoCloudSync();
 }
@@ -3431,8 +3545,109 @@ function sanitizeMessageStates(): void {
   }));
 }
 
+function normalizeInputText(value: string): string {
+  return value.replace(/\s+/g, ' ').trim();
+}
+
+function includesAnyText(value: string, keywords: string[]): boolean {
+  const normalized = value.toLowerCase();
+  return keywords.some((keyword) => normalized.includes(keyword.toLowerCase()));
+}
+
+function isLocalGreeting(value: string): boolean {
+  return (
+    value.length <= 12 &&
+    includesAnyText(value, ['你好', '您好', 'hi', 'hello', 'hey', '在吗', '谢谢', 'thanks'])
+  );
+}
+
+function hasLocalLegalKeyword(value: string): boolean {
+  return includesAnyText(value, [
+    '法',
+    '合同',
+    '租房',
+    '租赁',
+    '押金',
+    '违约',
+    '解除',
+    '赔偿',
+    '欠租',
+    '借款',
+    '买卖',
+    '担保',
+    '股权',
+    '公司',
+    '劳动',
+    '侵权',
+    '证据',
+    '起诉',
+    '诉讼',
+    '仲裁',
+    '判决',
+    '责任',
+    '承租人',
+    '出租人',
+    'contract',
+    'lease',
+    'rent',
+    'deposit',
+  ]);
+}
+
+function localTriageReply(question: string): string {
+  const value = normalizeInputText(question);
+  if (!value || /^[\s\p{P}\p{S}]+$/u.test(value)) {
+    return '没有识别到有效法律问题，请补充案情或上传材料。';
+  }
+  if (isLocalGreeting(value)) {
+    return '你好，我可以帮你分析合同、租赁、借款、买卖、公司股权等民商事法律问题。请直接描述案情，或上传需要分析的材料。';
+  }
+  const hasHan = /[\u4e00-\u9fff]/.test(value);
+  const hasLetter = /[a-z]/i.test(value);
+  if (!hasHan && hasLetter && value.length <= 30 && !hasLocalLegalKeyword(value)) {
+    return '没有识别到有效法律问题，请补充案情或上传材料。';
+  }
+  const asksQuestion = includesAnyText(value, ['什么', '能否', '是否', '可以', '怎么', '如何', '为什么', '吗', '？', '?']);
+  const asksForReport = includesAnyText(value, ['生成报告', '分析报告', '法律分析', '基于合同', '基于材料', '争议焦点']);
+  if (hasLocalLegalKeyword(value) && !asksQuestion && !asksForReport && value.length <= 8) {
+    if (includesAnyText(value, ['押金', '租房', '租赁'])) {
+      return '这个问题还缺少关键事实。请补充：押金对应的合同约定是什么、对方拒退或扣款的理由是什么、是否有付款凭证和沟通记录。';
+    }
+    return '请补充具体案情、双方身份、争议事实和你希望解决的问题；信息补齐后我再做法律分析。';
+  }
+  return '';
+}
+
+async function answerLocally(question: string, reply: string, appendUser: boolean): Promise<void> {
+  sanitizeMessageStates();
+  if (appendUser) {
+    messages.value.push(createMessage('user', question));
+  }
+  messages.value.push({
+    ...createMessage('assistant', reply),
+    citations: [],
+    evidence: [],
+    state: 'done',
+  });
+  traceSteps.value = [];
+  prompt.value = '';
+  streamPhase.value = 'done';
+  streamStatusDetail.value = '回答已完成';
+  syncCurrentSessionBranch({ touchUpdatedAt: true });
+  persistState();
+  scheduleAutoCloudSync();
+  await scrollToBottom(true);
+  scheduleStreamReset();
+}
+
 async function ask(question: string, appendUser: boolean): Promise<void> {
   if (!question.trim() || sending.value) {
+    return;
+  }
+
+  const localReply = localTriageReply(question);
+  if (localReply) {
+    await answerLocally(question, localReply, appendUser);
     return;
   }
 
@@ -3458,7 +3673,7 @@ async function ask(question: string, appendUser: boolean): Promise<void> {
   streamPhase.value = 'thinking';
   streamStatusDetail.value = '正在准备回答';
 
-  syncCurrentSessionBranch();
+  syncCurrentSessionBranch({ touchUpdatedAt: true });
   persistState();
   await scrollToBottom(true);
 
@@ -3569,7 +3784,7 @@ async function ask(question: string, appendUser: boolean): Promise<void> {
     isStreamingResponse.value = false;
     currentAbortController.value = null;
 
-    syncCurrentSessionBranch();
+    syncCurrentSessionBranch({ touchUpdatedAt: true });
     persistState();
     scheduleAutoCloudSync();
     await scrollToBottom(true);
@@ -3702,9 +3917,10 @@ onMounted(() => {
 
   if (canUseRemoteSync.value) {
     void refreshCostSummary();
-    if (isEmptyTenantLibraryState(currentTenantLibraryState())) {
-      void loadSessionsFromCloud({ silent: true });
-    }
+    void loadSessionsFromCloud({
+      silent: true,
+      replaceWhenEmpty: true,
+    });
   }
 
   if (activeView.value === 'evaluation' && canUseRemoteSync.value) {
@@ -3956,11 +4172,6 @@ h1 {
   text-transform: none;
   color: var(--ui-muted);
   font-weight: 650;
-}
-
-.section-meta {
-  font-size: 12px;
-  color: var(--ui-muted);
 }
 
 .session-panel {

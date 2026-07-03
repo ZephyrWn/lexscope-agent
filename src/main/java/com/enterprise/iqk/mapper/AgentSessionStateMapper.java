@@ -2,6 +2,7 @@ package com.enterprise.iqk.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.enterprise.iqk.domain.AgentSessionStateRecord;
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -72,7 +73,7 @@ public interface AgentSessionStateMapper extends BaseMapper<AgentSessionStateRec
 
     @Update("""
             UPDATE agent_session_state
-            SET pinned = #{pinned}, updated_at = NOW()
+            SET pinned = #{pinned}
             WHERE tenant_id = #{tenantId}
               AND session_id = #{sessionId}
             """)
@@ -82,11 +83,19 @@ public interface AgentSessionStateMapper extends BaseMapper<AgentSessionStateRec
 
     @Update("""
             UPDATE agent_session_state
-            SET archived = #{archived}, updated_at = NOW()
+            SET archived = #{archived}
             WHERE tenant_id = #{tenantId}
               AND session_id = #{sessionId}
             """)
     int updateArchived(@Param("tenantId") String tenantId,
                        @Param("sessionId") String sessionId,
                        @Param("archived") int archived);
+
+    @Delete("""
+            DELETE FROM agent_session_state
+            WHERE tenant_id = #{tenantId}
+              AND session_id = #{sessionId}
+            """)
+    int deleteByTenantAndSessionId(@Param("tenantId") String tenantId,
+                                   @Param("sessionId") String sessionId);
 }

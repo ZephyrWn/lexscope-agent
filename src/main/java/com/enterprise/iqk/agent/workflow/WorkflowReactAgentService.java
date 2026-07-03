@@ -7,9 +7,13 @@ import com.enterprise.iqk.domain.enums.IngestionJobStatus;
 import com.enterprise.iqk.domain.vo.ReactChatRequestVO;
 import com.enterprise.iqk.domain.vo.ReactChatResponseVO;
 import com.enterprise.iqk.domain.vo.ReactTraceStepVO;
+import com.enterprise.iqk.constants.LegalAnswerTemplate;
 import com.enterprise.iqk.ingestion.IngestionService;
 import com.enterprise.iqk.llm.ModelRouter;
 import com.enterprise.iqk.security.TenantContext;
+import com.enterprise.iqk.service.LegalInputTriageService;
+import com.enterprise.iqk.service.LegalInputTriageService.LegalInputTriageResult;
+import com.enterprise.iqk.service.LegalInputTriageService.LegalInputTriageType;
 import com.enterprise.iqk.service.TenantCostService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -43,6 +47,10 @@ import java.util.concurrent.atomic.AtomicReference;
 public class WorkflowReactAgentService {
 
     private static final int MAX_STEPS = 6;
+    private static final String FAST_ANSWER_SYSTEM =
+            "你是法律智能问答助手，请用中文给出结构化、审慎、可追溯的初步法律研判。";
+    private static final String FINAL_ANSWER_SYSTEM =
+            "你是 LexScope Agent，请结合研判轨迹和观察信息给出专业、审慎、可追溯的民商法实务研判报告。";
 
     private final AgentWorkflowEngine workflowEngine;
     private final AgentHarnessService agentHarnessService;
@@ -50,6 +58,7 @@ public class WorkflowReactAgentService {
     private final ModelRouter modelRouter;
     private final TenantCostService tenantCostService;
     private final IngestionService ingestionService;
+    private final LegalInputTriageService legalInputTriageService;
     private final ObjectMapper objectMapper;
     private final MeterRegistry meterRegistry;
 
@@ -65,8 +74,17 @@ public class WorkflowReactAgentService {
         ModelRouter.ModelRouteDecision routeDecision = resolveRouteDecision(
                 request.getModelProfile(), "react", request.getChatId(), tenantId);
         boolean hasUploadedLegalFile = hasUploadedLegalFile(tenantId, request.getChatId());
+        LegalInputTriageResult triage = legalInputTriageService.triage(
+                request.getPrompt(), hasUploadedLegalFile);
 
-        if (!hasUploadedLegalFile && shouldUseFastAnswer(request)) {
+        if (!triage.shouldCallModel()) {
+            String answer = triage.reply();
+            workflowEngine.completeTask(task.getTaskId(), WorkflowState.DONE, answer);
+            workflowEngine.recordTaskMetrics("REACT", "DONE", elapsedMs(startedNs));
+            return success(request.getChatId(), answer, List.of(), routeDecision, task.getTaskId());
+        }
+
+        if (triage.type() == LegalInputTriageType.QUICK_LEGAL_QUESTION) {
             try {
                 String answer = fastAnswer(request, routeDecision, tenantId);
                 workflowEngine.completeTask(task.getTaskId(), WorkflowState.DONE, answer);
@@ -96,7 +114,7 @@ public class WorkflowReactAgentService {
                 ReasonDecision decision = reason(request, rollingContext, trace, routeDecision, tenantId);
 
                 if ("finish".equals(decision.action())) {
-                    String answer = StringUtils.hasText(decision.answer())
+                    String answer = hasStructuredAnswer(decision)
                             ? decision.answer()
                             : summarizeAnswer(request, trace, rollingContext, routeDecision, tenantId);
                     Map<String, Object> obs = new LinkedHashMap<>();
@@ -156,8 +174,22 @@ public class WorkflowReactAgentService {
             ModelRouter.ModelRouteDecision routeDecision = resolveRouteDecision(
                     request.getModelProfile(), "react", request.getChatId(), tenantId);
             boolean hasUploadedLegalFile = hasUploadedLegalFile(tenantId, request.getChatId());
+            LegalInputTriageResult triage = legalInputTriageService.triage(
+                    request.getPrompt(), hasUploadedLegalFile);
 
-            if (!hasUploadedLegalFile && shouldUseFastAnswer(request)) {
+            if (!triage.shouldCallModel()) {
+                return streamStaticAnswer(
+                        request,
+                        triage.reply(),
+                        routeDecision,
+                        task.getTaskId(),
+                        startedNs,
+                        firstTokenMs,
+                        outcomeRef
+                );
+            }
+
+            if (triage.type() == LegalInputTriageType.QUICK_LEGAL_QUESTION) {
                 return streamFastAnswer(request, routeDecision, tenantId, task.getTaskId(), startedNs, firstTokenMs, outcomeRef);
             }
 
@@ -181,7 +213,7 @@ public class WorkflowReactAgentService {
                     Map<String, Object> obs = new LinkedHashMap<>();
                     obs.put("status", "completed");
                     trace.add(buildTraceStep(stepNum, decision, obs));
-                    directAnswer = emptyIfBlank(decision.answer());
+                    directAnswer = hasStructuredAnswer(decision) ? emptyIfBlank(decision.answer()) : "";
                     workflowEngine.completeStep(stepRecord.getStepId(), "COMPLETED",
                             Map.of("answer", directAnswer), obs,
                             decision.thought(), "finish", decision.actionInput(),
@@ -206,7 +238,7 @@ public class WorkflowReactAgentService {
             Flux<String> answerFlux = StringUtils.hasText(directAnswer)
                     ? streamAnswerChunks(directAnswer)
                     : callModelStream(
-                    "你是 LexScope Agent，请结合研判轨迹和观察信息给出专业、审慎、可追溯的民商法分析。",
+                    FINAL_ANSWER_SYSTEM,
                     buildFinalPrompt(request, trace, rollingContext),
                     routeDecision, tenantId, "react_final");
 
@@ -248,7 +280,7 @@ public class WorkflowReactAgentService {
                                   List<ReactTraceStepVO> trace,
                                   ModelRouter.ModelRouteDecision routeDecision,
                                   String tenantId) {
-        String planningPrompt = "You are a ReAct planner for LexScope Agent, a civil and commercial law case analysis and regulation retrieval assistant.%nPrefer rag_search when the user asks about cases, statutes, contracts, legal rules, citations, PDF documents, or knowledge base evidence.%nYou must choose exactly one action for the next step.%n%nAllowed actions:%n- query_school%n- query_course%n- add_course_reservation%n- rag_search%n- finish%n%nReturn JSON only:%n{%n  \"thought\": \"short reasoning\",%n  \"action\": \"one action from list\",%n  \"action_input\": {\"key\":\"value\"},%n  \"answer\": \"only provide when action is finish\"%n}%n%nUser question:%n%s%n%nRolling context:%n%s%n%nExisting trace:%n%s%n".formatted(request.getPrompt(), emptyIfBlank(rollingContext), toJson(trace));
+        String planningPrompt = "You are a ReAct planner for LexScope Agent, a civil and commercial law case analysis and regulation retrieval assistant.%nPrefer rag_search when the user asks about cases, statutes, contracts, legal rules, citations, PDF documents, or knowledge base evidence.%nYou must choose exactly one action for the next step.%nIf you choose finish for a legal answer, the answer field must follow the fixed Chinese legal report structure below; otherwise leave answer empty and let the final writer draft it.%n%nFixed legal report requirements:%n%s%n%nAllowed actions:%n- query_school%n- query_course%n- add_course_reservation%n- rag_search%n- finish%n%nReturn JSON only:%n{%n  \"thought\": \"short reasoning\",%n  \"action\": \"one action from list\",%n  \"action_input\": {\"key\":\"value\"},%n  \"answer\": \"only provide when action is finish\"%n}%n%nUser question:%n%s%n%nRolling context:%n%s%n%nExisting trace:%n%s%n".formatted(LegalAnswerTemplate.finalAnswerInstruction(), request.getPrompt(), emptyIfBlank(rollingContext), toJson(trace));
 
         try {
             String raw = callModel("You are strict JSON ReAct planner. Return valid JSON only.",
@@ -324,31 +356,11 @@ public class WorkflowReactAgentService {
         )).toMap();
     }
 
-    private boolean shouldUseFastAnswer(ReactChatRequestVO request) {
-        String prompt = emptyIfBlank(request == null ? "" : request.getPrompt());
-        String normalized = prompt.toLowerCase(Locale.ROOT);
-        if (!StringUtils.hasText(normalized) || normalized.length() > 100) {
-            return false;
-        }
-
-        if (containsAny(normalized,
-                "上传", "材料", "文档", "pdf", "附件", "检索", "引用", "来源", "出处",
-                "法条", "法规", "案例", "判决", "裁判", "类案", "争议焦点", "研判报告",
-                "生成报告", "报告", "根据以下", "如下", "证据", "依据", "合同条款")) {
-            return false;
-        }
-
-        return containsAny(normalized,
-                "是什么", "什么意思", "怎么理解", "区别", "能否", "是否", "可以", "如何",
-                "怎么", "为什么", "有哪些", "责任", "风险", "期限", "违约", "解除",
-                "赔偿", "合同", "租赁", "公司", "股权", "担保", "借款", "买卖");
-    }
-
     private String fastAnswer(ReactChatRequestVO request,
                               ModelRouter.ModelRouteDecision routeDecision,
                               String tenantId) {
         String answer = callModel(
-                "你是法律智能问答助手，请用中文给出简明、审慎、可执行的初步法律解释。",
+                FAST_ANSWER_SYSTEM,
                 buildFastAnswerPrompt(request),
                 routeDecision,
                 tenantId,
@@ -366,7 +378,7 @@ public class WorkflowReactAgentService {
                                           AtomicReference<String> outcomeRef) {
         StringBuilder answerBuilder = new StringBuilder();
         return callModelStream(
-                "你是法律智能问答助手，请用中文给出简明、审慎、可执行的初步法律解释。",
+                FAST_ANSWER_SYSTEM,
                 buildFastAnswerPrompt(request),
                 routeDecision,
                 tenantId,
@@ -391,16 +403,45 @@ public class WorkflowReactAgentService {
                 }));
     }
 
+    private Flux<String> streamStaticAnswer(ReactChatRequestVO request,
+                                            String answer,
+                                            ModelRouter.ModelRouteDecision routeDecision,
+                                            String taskId,
+                                            long startedNs,
+                                            AtomicReference<Long> firstTokenMs,
+                                            AtomicReference<String> outcomeRef) {
+        String safeAnswer = StringUtils.hasText(answer) ? answer : "请补充有效问题后重试。";
+        StringBuilder answerBuilder = new StringBuilder();
+        return streamAnswerChunks(safeAnswer)
+                .map(token -> {
+                    if (firstTokenMs.get() == null) {
+                        firstTokenMs.set(elapsedMs(startedNs));
+                    }
+                    answerBuilder.append(token);
+                    return formatSse("token", toJson(Map.of("token", token)));
+                })
+                .concatWith(Flux.defer(() -> {
+                    if (firstTokenMs.get() == null) {
+                        firstTokenMs.set(elapsedMs(startedNs));
+                    }
+                    String finalAnswer = answerBuilder.toString();
+                    ReactChatResponseVO response = success(
+                            request.getChatId(), finalAnswer, List.of(), routeDecision, taskId);
+                    workflowEngine.completeTask(taskId, WorkflowState.DONE, finalAnswer);
+                    outcomeRef.set("success");
+                    return Flux.just(formatSse("done", toJson(response)));
+                }));
+    }
+
     private String buildFastAnswerPrompt(ReactChatRequestVO request) {
         return """
                 用户问题:
                 %s
 
-                请直接回答这个普通法律问题，要求：
-                1. 先给出简明结论；
-                2. 再说明关键判断因素；
-                3. 不要编造具体法条编号、案号或引用来源；
-                4. 如果需要结合材料才能判断，请提醒用户补充合同、判决书或其他法律资料。
+                请用 3-5 句中文简明回答这个普通法律概念或规则问题。
+                不要输出“实务研判报告”，不要使用 11 段报告标题。
+                如果缺少具体案情，请只说明一般理解，并提示用户补充事实后再做具体判断。
+                不得编造法条、案例编号、法院名称、裁判观点或引用来源。
                 """.formatted(emptyIfBlank(request.getPrompt()));
     }
 
@@ -409,7 +450,7 @@ public class WorkflowReactAgentService {
                                     String tenantId) {
         String finalPrompt = buildFinalPrompt(request, trace, rollingContext);
         try {
-            String answer = callModel("你是 LexScope Agent，请结合研判轨迹和观察信息给出专业、审慎、可追溯的民商法分析。",
+            String answer = callModel(FINAL_ANSWER_SYSTEM,
                     finalPrompt, routeDecision, tenantId, "react_final");
             if (StringUtils.hasText(answer)) return answer;
         } catch (RuntimeException ignored) {}
@@ -418,7 +459,7 @@ public class WorkflowReactAgentService {
 
     private String buildFinalPrompt(ReactChatRequestVO request,
                                      List<ReactTraceStepVO> trace, String rollingContext) {
-        return "用户问题:%n%s%n%n研判轨迹:%n%s%n%n观察上下文:%n%s%n%n请输出最终中文答案，要求结构清晰、依据可追溯；必要时按“事实、争议焦点、裁判规则、法律依据、风险提示”组织。%n".formatted(request.getPrompt(), toJson(trace), emptyIfBlank(rollingContext));
+        return "用户问题:%n%s%n%n研判轨迹:%n%s%n%n观察上下文:%n%s%n%n请输出最终中文答案，默认按固定“实务研判报告”结构组织。即使依据不足，也保留对应标题并明确说明“当前知识库依据不足”。%n%n%s%n".formatted(request.getPrompt(), toJson(trace), emptyIfBlank(rollingContext), LegalAnswerTemplate.finalAnswerInstruction());
     }
 
     // ── Helpers (delegated from original ReactAgentService) ──────
@@ -639,20 +680,11 @@ public class WorkflowReactAgentService {
         return emptyIfBlank(answer)
                 .replaceAll("(?im)^\\s*\\[?\\d*\\]?\\s*source\\s*=.*(?:chunk|chunk_index)\\s*=.*$", "")
                 .replaceAll("(?i)source\\s*=\\s*[^,，\\n]+[,，]\\s*(?:chunk|chunk_index)\\s*=\\s*[^\\s，,。；;]+", "")
-                .replaceAll("(?is)\\n{2,}(?:---\\s*)?(引用来源|参考来源)[:：].*$", "")
                 .trim();
     }
 
-    private String attachCitationFooter(String answer, List<String> citations) {
-        if (citations == null || citations.isEmpty()) return emptyIfBlank(answer);
-        if (emptyIfBlank(answer).contains("引用来源")) return answer;
-        StringBuilder sb = new StringBuilder(emptyIfBlank(answer).trim());
-        if (sb.length() > 0) sb.append("\n\n");
-        sb.append("引用来源:\n");
-        for (int i = 0; i < citations.size(); i++) {
-            sb.append("[").append(i + 1).append("] ").append(citations.get(i)).append("\n");
-        }
-        return sb.toString().trim();
+    private boolean hasStructuredAnswer(ReasonDecision decision) {
+        return decision != null && LegalAnswerTemplate.containsAllSectionTitles(decision.answer());
     }
 
     private String formatSse(String event, String data) {

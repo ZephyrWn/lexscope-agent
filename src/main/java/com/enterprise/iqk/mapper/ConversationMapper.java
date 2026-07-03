@@ -2,6 +2,7 @@ package com.enterprise.iqk.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.enterprise.iqk.domain.Conversation;
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -64,4 +65,12 @@ public interface ConversationMapper extends BaseMapper<Conversation> {
     List<Conversation> findLatestMessages(@Param("tenantId") String tenantId,
                                           @Param("conversationId") String conversationId,
                                           @Param("limit") int limit);
+
+    @Delete("""
+            DELETE FROM conversation
+            WHERE tenant_id = #{tenantId}
+              AND conversation_id = #{conversationId}
+            """)
+    int deleteByTenantAndConversationId(@Param("tenantId") String tenantId,
+                                        @Param("conversationId") String conversationId);
 }

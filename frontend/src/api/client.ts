@@ -447,6 +447,23 @@ export async function saveSessionState(
   return payload;
 }
 
+export async function deleteSessionState(sessionId: string, auth?: AuthContext): Promise<void> {
+  const response = await fetch(resolveApi(`/ai/sessions/${encodeURIComponent(sessionId)}`), {
+    method: 'DELETE',
+    headers: buildAuthHeaders(auth),
+  });
+  if (!response.ok) {
+    const payload = await parseJsonSafely<Record<string, unknown>>(response);
+    const message =
+      typeof payload?.msg === 'string'
+        ? payload.msg
+        : typeof payload?.message === 'string'
+          ? payload.message
+          : 'delete session failed';
+    throw formatHttpError(response.status, message);
+  }
+}
+
 export async function setSessionPinned(
   sessionId: string,
   value: boolean,

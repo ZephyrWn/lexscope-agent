@@ -30,6 +30,7 @@ class JavaApiContractTest {
                 AuthController.class,
                 ChatController.class,
                 ReactController.class,
+                LegalAnalysisController.class,
                 PdfController.class,
                 IngestionController.class,
                 AgentSessionController.class,
@@ -48,6 +49,7 @@ class JavaApiContractTest {
         assertSupports(endpoints, "POST", "/ai/chat/stream");
         assertSupports(endpoints, "POST", "/ai/react/chat");
         assertSupports(endpoints, "POST", "/ai/react/chat/stream");
+        assertSupports(endpoints, "POST", "/ai/legal/analyze");
         assertSupports(endpoints, "POST", "/ai/pdf/upload/{chatId}");
         assertSupports(endpoints, "POST", "/ingestion/upload/{chatId}");
         assertSupports(endpoints, "GET", "/ingestion/jobs");
@@ -55,6 +57,7 @@ class JavaApiContractTest {
         assertSupports(endpoints, "POST", "/ai/pdf/chat");
         assertSupports(endpoints, "GET", "/ai/sessions");
         assertSupports(endpoints, "GET", "/ai/sessions/{sessionId}");
+        assertSupports(endpoints, "DELETE", "/ai/sessions/{sessionId}");
         assertSupports(endpoints, "POST", "/ai/feedback");
         assertSupports(endpoints, "GET", "/ai/evaluation/datasets");
         assertSupports(endpoints, "POST", "/ai/evaluation/runs");

@@ -1,6 +1,7 @@
 package com.enterprise.iqk.rag;
 
 import com.enterprise.iqk.config.properties.RagProperties;
+import com.enterprise.iqk.constants.LegalAnswerTemplate;
 import com.enterprise.iqk.constants.SystemConstants;
 import com.enterprise.iqk.llm.ModelRouter;
 import com.enterprise.iqk.retrieval.CitationItem;
@@ -21,7 +22,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.stereotype.Service;
-import org.springframework.util.StringUtils;
 
 import java.util.List;
 import java.util.UUID;
@@ -60,7 +60,7 @@ public class HybridRagAnswerService {
             if (retrievedDocs.isEmpty()) {
                 pipelineOutcome = "empty";
                 return HybridRagResult.builder()
-                        .answer("没有在当前知识库中检索到可用内容。")
+                        .answer(LegalAnswerTemplate.insufficientEvidenceAnswer(prompt))
                         .citations(List.of())
                         .evidence(List.of())
                         .traceId(traceId)
@@ -87,7 +87,7 @@ public class HybridRagAnswerService {
                     .options(ChatOptions.builder().model(decision.model())
                             .temperature(ragProperties.getTemperature()).build())
                     .system(SystemConstants.HYBRID_RAG_ANSWER_SYSTEM)
-                    .user("用户问题:%n%s%n%n上下文:%n%s%n".formatted(prompt, context))
+                    .user("用户问题:%n%s%n%n上下文:%n%s%n%n请按固定“实务研判报告”结构回答；依据不足处明确写出“当前知识库依据不足”。%n".formatted(prompt, context))
                     .advisors(a -> a.param(CHAT_MEMORY_CONVERSATION_ID_KEY, conversationId))
                     .call()
                     .content();
