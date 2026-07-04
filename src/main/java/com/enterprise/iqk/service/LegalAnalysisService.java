@@ -38,8 +38,7 @@ public class LegalAnalysisService {
                 || triage.type() == LegalInputTriageType.OFF_TOPIC) {
             throw new IllegalArgumentException("未识别到有效法律问题，请补充事实、材料或具体诉求");
         }
-        if (triage.type() == LegalInputTriageType.NEEDS_CLARIFICATION
-                || triage.type() == LegalInputTriageType.QUICK_LEGAL_QUESTION) {
+        if (triage.type() == LegalInputTriageType.QUICK_LEGAL_QUESTION) {
             return clarificationResponse(question, triage.reply());
         }
 
@@ -59,6 +58,7 @@ public class LegalAnalysisService {
         String message = StringUtils.hasText(reply)
                 ? reply
                 : "这个问题不足以生成结构化法律分析报告。请补充具体案情、材料、争议点或诉求。";
+        message = question + "\n" + message;
         List<String> insufficientList = List.of(message);
         return LegalAnalysisResponseVO.builder()
                 .issue(question)

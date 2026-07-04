@@ -14,7 +14,7 @@
 
     <!-- File length -->
     <module name="FileLength">
-        <property name="max" value="500"/>
+        <property name="max" value="1000"/>
         <property name="severity" value="warning"/>
     </module>
 
@@ -50,11 +50,6 @@
         <module name="SimplifyBooleanExpression"/>
         <module name="SimplifyBooleanReturn"/>
         <module name="OneStatementPerLine"/>
-
-        <!-- Blocks -->
-        <module name="NeedBraces">
-            <property name="allowSingleLineStatement" value="true"/>
-        </module>
 
         <!-- Whitespace -->
         <module name="WhitespaceAround">

@@ -1,7 +1,6 @@
 package com.enterprise.iqk.memory;
 
 import com.enterprise.iqk.security.TenantContext;
-import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -10,9 +9,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
-import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 @Slf4j
@@ -53,7 +50,9 @@ public class MemoryService {
     private MemoryItemRecord save(String tenantId, String userId, String type,
                                    String content, String source, String sourceTaskId,
                                    double confidence, LocalDateTime expiresAt) {
-        if (!StringUtils.hasText(content)) return null;
+        if (!StringUtils.hasText(content)) {
+            return null;
+        }
         String memoryId = "mem-" + UUID.randomUUID().toString().replace("-", "");
         LocalDateTime now = LocalDateTime.now();
         MemoryItemRecord item = MemoryItemRecord.builder()

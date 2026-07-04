@@ -315,14 +315,11 @@ public class ReactAgentService {
             return false;
         }
 
-        if (containsAny(normalized,
+        return !containsAny(normalized,
                 "上传", "材料", "文档", "pdf", "附件", "检索", "引用", "来源", "出处",
                 "法条", "法规", "案例", "判决", "裁判", "类案", "争议焦点", "研判报告",
-                "生成报告", "报告", "根据以下", "如下", "证据", "依据", "合同条款")) {
-            return false;
-        }
-
-        return containsAny(normalized,
+                "生成报告", "报告", "根据以下", "如下", "证据", "依据", "合同条款")
+                && containsAny(normalized,
                 "是什么", "什么意思", "怎么理解", "区别", "能否", "是否", "可以", "如何",
                 "怎么", "为什么", "有哪些", "责任", "风险", "期限", "违约", "解除",
                 "赔偿", "合同", "租赁", "公司", "股权", "担保", "借款", "买卖");
@@ -564,8 +561,8 @@ public class ReactAgentService {
                     "finish",
                     Collections.emptyMap(),
                     "当前请求内容为空，请补充问题后重试。",
-                    List.of("source=fallback://input_validation, chunk=1"),
-                    List.of("规则兜底：空问题时引导用户补充输入。")
+                    List.of(),
+                    List.of()
             );
         }
 
@@ -591,8 +588,8 @@ public class ReactAgentService {
                     "finish",
                     Collections.emptyMap(),
                     answer.trim(),
-                    List.of("source=fallback://school_query_flow, chunk=1"),
-                    List.of("校区查询流程：先列出校区，再按城市/课程类型筛选。")
+                    List.of(),
+                    List.of()
             );
         }
 
@@ -606,8 +603,8 @@ public class ReactAgentService {
                     "finish",
                     Collections.emptyMap(),
                     answer.trim(),
-                    List.of("source=fallback://course_reservation_schema, chunk=1"),
-                    List.of("预约字段模板：课程、姓名、联系方式、校区、备注(可选)。")
+                    List.of(),
+                    List.of()
             );
         }
 
@@ -621,8 +618,8 @@ public class ReactAgentService {
                     "finish",
                     Collections.emptyMap(),
                     answer.trim(),
-                    List.of("source=fallback://legal_contract_risk_guide, chunk=1"),
-                    List.of("合同审查风险要点：解除、违约、损失扩大、通知送达、证据留存。")
+                    List.of(),
+                    List.of()
             );
         }
 
@@ -636,8 +633,8 @@ public class ReactAgentService {
                     "finish",
                     Collections.emptyMap(),
                     answer.trim(),
-                    List.of("source=fallback://legal_no_context_policy, chunk=1"),
-                    List.of("法律知识库无上下文策略：明确告知无匹配，不编造依据。")
+                    List.of(),
+                    List.of()
             );
         }
 
@@ -657,8 +654,8 @@ public class ReactAgentService {
                 "finish",
                 Collections.emptyMap(),
                 "当前规划器暂不可用，建议稍后重试或细化问题关键词。",
-                List.of("source=fallback://planner_unavailable, chunk=1"),
-                List.of("系统兜底：规划器异常时返回可执行提示。")
+                List.of(),
+                List.of()
         );
     }
 

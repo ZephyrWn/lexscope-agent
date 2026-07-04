@@ -5,7 +5,6 @@ import com.enterprise.iqk.agent.research.ResearchTaskRequest;
 import com.enterprise.iqk.agent.workflow.AgentWorkflowEngine;
 import com.enterprise.iqk.agent.workflow.WorkflowEventVO;
 import com.enterprise.iqk.agent.workflow.WorkflowTaskVO;
-import com.enterprise.iqk.security.TenantContext;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;

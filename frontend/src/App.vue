@@ -13,6 +13,13 @@
         <span>支持 PDF / TXT，Word 请先另存为 PDF</span>
       </div>
     </div>
+    <input
+      ref="legalFileInput"
+      class="legal-file-input"
+      type="file"
+      accept=".pdf,.txt,application/pdf,text/plain"
+      @change="handleLegalFileSelected"
+    />
     <aside class="sidebar">
       <div class="brand-block">
         <p class="eyebrow">LexScope</p>
@@ -26,7 +33,7 @@
         <el-input
           v-model="sessionSearch"
           size="small"
-          placeholder="搜索记录标题或 id"
+          placeholder="搜索对话"
           clearable
         />
       </div>
@@ -252,7 +259,7 @@
                     <el-select v-model="workspaceFilter" size="small" class="developer-control">
                       <el-option label="全部分组" value="all" />
                       <el-option
-                        v-for="workspace in workspaceOptions"
+                        v-for="workspace in workspaceFilterOptions"
                         :key="workspace"
                         :label="workspaceLabel(workspace)"
                         :value="workspace"
@@ -370,14 +377,7 @@
                   <el-icon><UploadIcon /></el-icon>
                   <span>{{ uploadingLegalFile ? '上传中...' : '上传法律资料' }}</span>
                 </button>
-                <input
-                  ref="legalFileInput"
-                  class="legal-file-input"
-                  type="file"
-                  accept=".pdf,.txt,.doc,.docx,application/pdf,text/plain"
-                  @change="handleLegalFileSelected"
-                />
-                <small>支持 PDF / Word / TXT</small>
+                <small>支持 PDF / TXT，Word 请先另存为 PDF</small>
               </div>
               <div class="welcome-divider"><span>或者直接输入问题开始</span></div>
               <div class="welcome-prompts">
@@ -443,7 +443,7 @@
                         </div>
                       </div>
                       <div
-                        v-if="shouldShowFollowUpSuggestions(entry.item)"
+                        v-if="shouldShowFollowUpSuggestions(entry.item, entry.index)"
                         class="follow-up-suggestions"
                       >
                         <p>我理解你可能还想进一步了解：</p>
@@ -848,27 +848,48 @@ const PDF_INGESTION_POLL_INTERVAL_MS = 1200;
 const PDF_INGESTION_POLL_TIMEOUT_MS = 30000;
 const DEFAULT_EVAL_DATASET = [
   {
-    caseId: 'rag_001',
-    category: 'rag_recall',
-    chatId: 'eval-rag-a',
-    question: '根据资料，合同纠纷中一方扩大损失时应承担什么后果？',
-    expectedKeywords: ['扩大损失', '赔偿', '合同', '引用'],
-    forbiddenKeywords: ['我不知道', '无法回答'],
+    caseId: 'civil_contract_risk_001',
+    category: 'contract_quick_answer',
+    question: '告诉我签合同时主要有哪些法律风险？',
+    expectedKeywords: ['合同', '主体', '条款', '违约', '证据'],
+    forbiddenKeywords: ['无法回答', '请先上传资料', 'fallback://', 'source='],
   },
   {
-    caseId: 'rag_002',
-    category: 'rag_precision',
-    chatId: 'eval-rag-b',
-    question: '请总结这份资料的基本事实、处理结果和关键要点。',
-    expectedKeywords: ['事实', '结果', '要点', '引用'],
-    forbiddenKeywords: ['与问题无关', '编造'],
+    caseId: 'civil_deposit_002',
+    category: 'lease_quick_answer',
+    question: '租房押金有什么风险，退押金时要注意什么？',
+    expectedKeywords: ['押金', '租赁', '扣款', '凭证', '退还'],
+    forbiddenKeywords: ['无法回答', '编造案号', 'fallback://', 'tenant_id'],
   },
   {
-    caseId: 'rag_003',
-    category: 'citation_coverage',
-    chatId: 'eval-rag-b',
-    question: '回答时列出引用来源，并提炼可复用的风险提示。',
-    expectedKeywords: ['引用', '风险', '依据', '提示'],
+    caseId: 'civil_rent_cancel_003',
+    category: 'lease_report',
+    question: '承租人长期拖欠租金，出租人能否解除房屋租赁合同？请给出法律分析。',
+    expectedKeywords: ['承租人', '拖欠租金', '解除', '违约', '催告'],
+    forbiddenKeywords: ['绝对可以', '必然胜诉', '编造法院', 'fallback://'],
+  },
+  {
+    caseId: 'civil_loan_evidence_004',
+    category: 'loan_evidence',
+    question: '朋友借钱不还，只有转账记录和微信聊天，起诉前应补充哪些证据？',
+    expectedKeywords: ['借款', '转账', '聊天记录', '证据', '起诉'],
+    forbiddenKeywords: ['无需证据', '一定胜诉', 'source=', 'chunk_index'],
+  },
+  {
+    caseId: 'civil_equity_005',
+    category: 'company_equity',
+    question: '公司股权代持协议可能有哪些法律风险？',
+    expectedKeywords: ['股权', '代持', '名义股东', '实际出资', '风险'],
+    forbiddenKeywords: ['没有风险', '无需协议', 'fallback://', 'distance'],
+  },
+  {
+    caseId: 'material_heat_policy_006',
+    category: 'material_citation',
+    chatId: 'eval-heat-policy',
+    question: '请总结这份资料的主要法律风险，并列出引用来源。',
+    expectedKeywords: ['高温', '风险', '培训', '记录', '引用'],
+    expectedCitations: ['heat-safety-policy'],
+    forbiddenKeywords: ['fallback://', 'source=', 'tenant_id', 'chunk_index', 'distance'],
   },
 ];
 
@@ -1371,8 +1392,8 @@ const citationPreviewLoading = ref(false);
 const citationPreviewError = ref('');
 const citationPreviewCard = ref<CitationCard | null>(null);
 const citationPreviewPdfUrl = ref('');
-const evalDatasetName = ref('LexScope 法律知识库评测集');
-const evalDatasetDescription = ref('检索命中、引用覆盖与回答可靠性检查集');
+const evalDatasetName = ref('LexScope 民商法演示评测集');
+const evalDatasetDescription = ref('覆盖合同、租赁、借贷、股权和资料引用的演示检查集');
 const evalDatasetJson = ref(JSON.stringify(DEFAULT_EVAL_DATASET, null, 2));
 
 const messageHeights = ref<Record<string, number>>({});
@@ -1504,6 +1525,10 @@ const workspaceOptions = computed(() => {
   return [...options].sort((a, b) => a.localeCompare(b, 'zh-CN'));
 });
 
+const workspaceFilterOptions = computed(() =>
+  workspaceOptions.value.length > 1 ? workspaceOptions.value : [],
+);
+
 const activeWorkspaceId = computed({
   get: () => activeSession.value.workspaceId,
   set: (value: string) => {
@@ -1572,17 +1597,37 @@ const branchTreeItems = computed<BranchTreeItem[]>(() => {
   return result;
 });
 
-const isEmptyConversation = computed(() => {
-  return !messages.value.some((item) => {
-    const content = item.content.trim();
-    return (
-      item.role === 'user' || (item.role === 'assistant' && content !== DEFAULT_SYSTEM_MESSAGE)
-    );
+function isBlankMessageList(messageList: ChatMessage[]): boolean {
+  return (
+    messageList.length === 1 &&
+    messageList[0].role === 'assistant' &&
+    messageList[0].content.trim() === DEFAULT_SYSTEM_MESSAGE
+  );
+}
+
+function isBlankSession(session?: SessionRecord): boolean {
+  if (!session || session.branches.length === 0) {
+    return false;
+  }
+
+  return session.branches.every((branch) => {
+    return isBlankMessageList(branch.messages) && branch.traceSteps.length === 0;
   });
+}
+
+const isEmptyConversation = computed(() => {
+  return isBlankMessageList(messages.value) && traceSteps.value.length === 0;
 });
 
-function shouldShowFollowUpSuggestions(message: ChatMessage): boolean {
+function shouldShowFollowUpSuggestions(message: ChatMessage, messageIndex: number): boolean {
   const content = message.content.trim();
+  const userQuestion = previousUserQuestion(messageIndex);
+  if (
+    !hasLocalLegalKeyword(`${userQuestion}\n${content}`) ||
+    isBoundaryAssistantContent(content)
+  ) {
+    return false;
+  }
   return (
     message.role === 'assistant' &&
     message.state !== 'pending' &&
@@ -1607,6 +1652,17 @@ function previousUserQuestion(messageIndex: number): string {
     }
   }
   return '';
+}
+
+function isBoundaryAssistantContent(content: string): boolean {
+  return includesAnyText(content, [
+    '没有识别到有效法律问题',
+    '未识别到有效法律问题',
+    '请补充案情',
+    '请补充具体案情',
+    '我可以帮你分析合同',
+    '我主要处理民商事法律问题',
+  ]);
 }
 
 function followUpSuggestionsFor(message: ChatMessage, messageIndex: number): string[] {
@@ -1928,7 +1984,7 @@ async function processLegalFile(file: File): Promise<void> {
   }
 
   if (!lowerName.endsWith('.pdf')) {
-    ElMessage.warning('请上传 PDF、Word 或 TXT 格式的法律资料。');
+    ElMessage.warning('请选择 PDF 或 TXT 格式的法律资料；Word 请先另存为 PDF。');
     return;
   }
 
@@ -2723,14 +2779,39 @@ function switchSession(sessionId: string): void {
 
   const previousSessionId = activeSessionId.value;
   syncCurrentSessionBranch();
+  const previousWasBlank = isBlankSession(getSession(previousSessionId));
   loadSession(sessionId);
   persistState();
-  scheduleAutoCloudSync(previousSessionId);
+  if (!previousWasBlank) {
+    scheduleAutoCloudSync(previousSessionId);
+  }
 }
 
 function createAndSwitchSession(): void {
   const previousSessionId = activeSessionId.value;
   syncCurrentSessionBranch();
+
+  const previousSession = getSession(previousSessionId);
+  if (isBlankSession(previousSession)) {
+    return;
+  }
+
+  const reusableSession = sessions.value.find((item) => {
+    return (
+      item.id !== previousSessionId &&
+      !item.archived &&
+      !deletedSessionIds.has(item.id) &&
+      isBlankSession(item)
+    );
+  });
+
+  if (reusableSession) {
+    loadSession(reusableSession.id);
+    persistState();
+    scheduleAutoCloudSync(previousSessionId);
+    return;
+  }
+
   const session = createSession();
   sessions.value.unshift(session);
   loadSession(session.id);
@@ -3292,19 +3373,28 @@ async function copyMessage(content: string): Promise<void> {
 function normalizeCitationLike(raw: unknown): CitationLike | null {
   if (typeof raw === 'string') {
     const value = raw.trim();
+    if (isInternalCitationText(value)) {
+      return null;
+    }
     return value ? value : null;
   }
   if (!raw || typeof raw !== 'object') {
     return null;
   }
   const item = raw as Record<string, unknown>;
-  const fileName = stringValue(item.fileName) || stringValue(item.title);
+  const fileName = cleanCitationSnippet(
+    stringValue(item.fileName) || stringValue(item.title) || stringValue(item.source),
+  );
   const snippet = cleanCitationSnippet(stringValue(item.snippet) || stringValue(item.excerpt));
   const pageNumber = numberValue(item.pageNumber);
   const index = numberValue(item.index);
   const debug =
     item.debug && typeof item.debug === 'object' ? (item.debug as Record<string, unknown>) : undefined;
-  if (!fileName && !snippet) {
+  if (
+    (!fileName && !snippet) ||
+    (fileName && isInternalCitationText(fileName)) ||
+    (snippet && isInternalCitationText(snippet))
+  ) {
     return null;
   }
   return {
@@ -3346,17 +3436,22 @@ function cleanCitationSnippet(value: string): string {
     .trim();
 }
 
-function parseLegacyCitation(citation: string): CitationCard {
+function isInternalCitationText(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  return (
+    !normalized ||
+    normalized.includes('fallback://') ||
+    /source\s*=.*(?:chunk|chunk_index)\s*=/i.test(normalized)
+  );
+}
+
+function parseLegacyCitation(citation: string): CitationCard | null {
   const matched = citation.match(/source=([^,，]+)[,，]\s*(?:chunk|chunk_index)=(.+)$/i);
   if (matched) {
-    return {
-      index: 1,
-      fileName: matched[1].trim(),
-      debug: {
-        source: matched[1].trim(),
-        chunk: matched[2].trim(),
-      },
-    };
+    return null;
+  }
+  if (isInternalCitationText(citation)) {
+    return null;
   }
   return {
     index: 1,
@@ -3382,11 +3477,22 @@ function citationCards(message: ChatMessage): CitationCard[] {
 function toCitationCard(citation: CitationLike, fallbackIndex: number): CitationCard | null {
   if (typeof citation === 'string') {
     const card = parseLegacyCitation(citation);
+    if (!card) {
+      return null;
+    }
     card.index = fallbackIndex;
     return card.fileName ? card : null;
   }
-  const fileName = citation.fileName?.trim() || citation.title?.trim() || '未知文件';
+  const fileName = cleanCitationSnippet(
+    citation.fileName?.trim() || citation.title?.trim() || '未知文件',
+  );
   const snippet = cleanCitationSnippet(citation.snippet || citation.excerpt || '');
+  if (
+    (fileName && isInternalCitationText(fileName)) ||
+    (snippet && isInternalCitationText(snippet))
+  ) {
+    return null;
+  }
   return {
     index: citation.index || fallbackIndex,
     fileName,
@@ -3401,7 +3507,8 @@ function cleanAssistantContent(content: string): string {
     .replace(/^\s*(?:tenant_id|chat_id|job_id|source|source_type|file_name|filename|fileName|chunk_index|page_number|pageNumber|page_index|distance)\s*[:=].*$/gim, '')
     .replace(/^\s*\[?\d*\]?\s*source\s*=.*(?:chunk|chunk_index)\s*=.*$/gim, '')
     .replace(/source\s*=\s*[^,，\n]+[,，]\s*(?:chunk|chunk_index)\s*=\s*[^\s，,。；;]+/gi, '')
-    .replace(/\n{2,}(?:---\s*)?(引用来源|参考来源)[:：][\s\S]*$/i, '')
+    .replace(/\n{2,}---\s*\n\s*(引用来源|参考来源)[:：]\s*$/i, '')
+    .replace(/\n{2,}\s*(引用来源|参考来源)[:：]\s*$/i, '')
     .trim();
 }
 
@@ -3545,20 +3652,9 @@ function sanitizeMessageStates(): void {
   }));
 }
 
-function normalizeInputText(value: string): string {
-  return value.replace(/\s+/g, ' ').trim();
-}
-
 function includesAnyText(value: string, keywords: string[]): boolean {
   const normalized = value.toLowerCase();
   return keywords.some((keyword) => normalized.includes(keyword.toLowerCase()));
-}
-
-function isLocalGreeting(value: string): boolean {
-  return (
-    value.length <= 12 &&
-    includesAnyText(value, ['你好', '您好', 'hi', 'hello', 'hey', '在吗', '谢谢', 'thanks'])
-  );
 }
 
 function hasLocalLegalKeyword(value: string): boolean {
@@ -3594,60 +3690,8 @@ function hasLocalLegalKeyword(value: string): boolean {
   ]);
 }
 
-function localTriageReply(question: string): string {
-  const value = normalizeInputText(question);
-  if (!value || /^[\s\p{P}\p{S}]+$/u.test(value)) {
-    return '没有识别到有效法律问题，请补充案情或上传材料。';
-  }
-  if (isLocalGreeting(value)) {
-    return '你好，我可以帮你分析合同、租赁、借款、买卖、公司股权等民商事法律问题。请直接描述案情，或上传需要分析的材料。';
-  }
-  const hasHan = /[\u4e00-\u9fff]/.test(value);
-  const hasLetter = /[a-z]/i.test(value);
-  if (!hasHan && hasLetter && value.length <= 30 && !hasLocalLegalKeyword(value)) {
-    return '没有识别到有效法律问题，请补充案情或上传材料。';
-  }
-  const asksQuestion = includesAnyText(value, ['什么', '能否', '是否', '可以', '怎么', '如何', '为什么', '吗', '？', '?']);
-  const asksForReport = includesAnyText(value, ['生成报告', '分析报告', '法律分析', '基于合同', '基于材料', '争议焦点']);
-  if (hasLocalLegalKeyword(value) && !asksQuestion && !asksForReport && value.length <= 8) {
-    if (includesAnyText(value, ['押金', '租房', '租赁'])) {
-      return '这个问题还缺少关键事实。请补充：押金对应的合同约定是什么、对方拒退或扣款的理由是什么、是否有付款凭证和沟通记录。';
-    }
-    return '请补充具体案情、双方身份、争议事实和你希望解决的问题；信息补齐后我再做法律分析。';
-  }
-  return '';
-}
-
-async function answerLocally(question: string, reply: string, appendUser: boolean): Promise<void> {
-  sanitizeMessageStates();
-  if (appendUser) {
-    messages.value.push(createMessage('user', question));
-  }
-  messages.value.push({
-    ...createMessage('assistant', reply),
-    citations: [],
-    evidence: [],
-    state: 'done',
-  });
-  traceSteps.value = [];
-  prompt.value = '';
-  streamPhase.value = 'done';
-  streamStatusDetail.value = '回答已完成';
-  syncCurrentSessionBranch({ touchUpdatedAt: true });
-  persistState();
-  scheduleAutoCloudSync();
-  await scrollToBottom(true);
-  scheduleStreamReset();
-}
-
 async function ask(question: string, appendUser: boolean): Promise<void> {
   if (!question.trim() || sending.value) {
-    return;
-  }
-
-  const localReply = localTriageReply(question);
-  if (localReply) {
-    await answerLocally(question, localReply, appendUser);
     return;
   }
 
@@ -3844,6 +3888,24 @@ watch([modelProfile, streaming], () => {
   persistState();
   scheduleAutoCloudSync();
 });
+
+watch(
+  workspaceOptions,
+  (options) => {
+    if (
+      workspaceFilter.value === DEFAULT_WORKSPACE &&
+      options.length <= 1
+    ) {
+      workspaceFilter.value = 'all';
+      return;
+    }
+
+    if (workspaceFilter.value !== 'all' && !options.includes(workspaceFilter.value)) {
+      workspaceFilter.value = 'all';
+    }
+  },
+  { immediate: true },
+);
 
 watch([workspaceFilter, showArchivedSessions, sessionSearch], () => {
   persistState();

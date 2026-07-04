@@ -58,6 +58,9 @@ public class RagAnswerService {
 
             List<Document> retrieved = similaritySearchWithMetrics(request);
             if (retrieved == null || retrieved.isEmpty()) {
+                retrieved = sameChatFallbackSearch(prompt, filterExpression);
+            }
+            if (retrieved == null || retrieved.isEmpty()) {
                 pipelineOutcome = "empty";
                 return RagResult.builder()
                         .answer(LegalAnswerTemplate.insufficientEvidenceAnswer(prompt))
@@ -72,6 +75,11 @@ public class RagAnswerService {
                     .toList();
 
             String context = buildContext(selected);
+            List<CitationReference> references = buildReferences(selected);
+            List<String> evidence = selected.stream()
+                    .map(this::evidenceText)
+                    .toList();
+            String citationGuide = citationGuide(references);
             ModelRouter.ModelRouteDecision decision = modelRouter.resolve(modelProfile, "rag", normalizedTenantId, chatId);
             long inputTokens = tenantCostService.estimateTokens(prompt + "\n" + context);
             tenantCostService.assertBudget(normalizedTenantId, decision.costTier(), inputTokens, 600);
@@ -79,21 +87,28 @@ public class RagAnswerService {
                     .options(ChatOptions.builder().model(decision.model())
                             .temperature(ragProperties.getTemperature()).build())
                     .system(SystemConstants.RAG_ANSWER_SYSTEM)
-                    .user("用户问题:%n%s%n%n上下文:%n%s%n%n请按固定“实务研判报告”结构回答；依据不足处明确写出“当前知识库依据不足”。%n".formatted(prompt, context))
+                    .user("""
+                            用户问题:
+                            %s
+
+                            上下文:
+                            %s
+
+                            可用引用来源:
+                            %s
+
+                            请按固定“实务研判报告”结构回答；依据不足处明确写出“当前知识库依据不足”。
+                            涉及上下文材料的事实、依据和风险判断应使用对应编号，例如 [1]、[2]；不要编造清单之外的编号、文件、页码或来源。
+                            """.formatted(prompt, context, citationGuide))
                     .advisors(a -> a.param(CHAT_MEMORY_CONVERSATION_ID_KEY, conversationId))
                     .call()
                     .content();
             long outputTokens = tenantCostService.estimateTokens(answer);
             tenantCostService.recordUsage(normalizedTenantId, decision.costTier(), inputTokens, outputTokens, "rag");
 
-            List<CitationReference> references = buildReferences(selected);
-            List<String> evidence = selected.stream()
-                    .map(this::evidenceText)
-                    .toList();
-
             pipelineOutcome = "success";
             return RagResult.builder()
-                    .answer(sanitizeAnswer(answer))
+                    .answer(ensureCitationMarkers(sanitizeAnswer(answer), references))
                     .citations(references)
                     .evidence(evidence)
                     .build();
@@ -130,6 +145,16 @@ public class RagAnswerService {
                     .register(meterRegistry)
                     .increment();
         }
+    }
+
+    private List<Document> sameChatFallbackSearch(String prompt, String filterExpression) {
+        SearchRequest fallbackRequest = SearchRequest.builder()
+                .query(prompt)
+                .topK(Math.max(1, ragProperties.getRetrieveTopK()))
+                .similarityThreshold(0.0)
+                .filterExpression(filterExpression)
+                .build();
+        return similaritySearchWithMetrics(fallbackRequest);
     }
 
     private List<Document> rerankWithMetrics(String prompt, List<Document> docs) {
@@ -226,6 +251,28 @@ public class RagAnswerService {
                 .build();
     }
 
+    private String citationGuide(List<CitationReference> references) {
+        if (references == null || references.isEmpty()) {
+            return "暂无结构化引用来源。";
+        }
+        StringBuilder builder = new StringBuilder();
+        for (int i = 0; i < references.size(); i++) {
+            CitationReference reference = references.get(i);
+            builder.append('[').append(reference.getIndex() == null ? i + 1 : reference.getIndex()).append("] ");
+            builder.append(StringUtils.hasText(reference.getFileName()) ? reference.getFileName() : "未知文件");
+            if (reference.getPageNumber() != null && reference.getPageNumber() > 0) {
+                builder.append("，页码: 第 ").append(reference.getPageNumber()).append(" 页");
+            }
+            if (StringUtils.hasText(reference.getSnippet())) {
+                builder.append("，摘要: ").append(reference.getSnippet());
+            }
+            if (i < references.size() - 1) {
+                builder.append('\n');
+            }
+        }
+        return builder.toString();
+    }
+
     private void putDebug(Map<String, Object> debug, String key, Object value) {
         if (value != null) {
             debug.put(key, value);
@@ -303,6 +350,23 @@ public class RagAnswerService {
                 .replaceAll("(?i)source\\s*=\\s*[^,，\\n]+[,，]\\s*(?:chunk|chunk_index)\\s*=\\s*[^\\s，,。；;]+", "")
                 .trim();
         return cleaned;
+    }
+
+    private String ensureCitationMarkers(String answer, List<CitationReference> references) {
+        String cleaned = emptyIfBlank(answer).trim();
+        if (!StringUtils.hasText(cleaned) || references == null || references.isEmpty()
+                || cleaned.matches("(?s).*\\[[1-9][0-9]*].*")) {
+            return cleaned;
+        }
+        StringBuilder markers = new StringBuilder();
+        for (int i = 0; i < references.size(); i++) {
+            Integer index = references.get(i).getIndex();
+            if (markers.length() > 0) {
+                markers.append(' ');
+            }
+            markers.append('[').append(index == null || index <= 0 ? i + 1 : index).append(']');
+        }
+        return cleaned + "\n\n引用来源详见下方参考来源卡片 " + markers + "。";
     }
 
     private String emptyIfBlank(String value) {

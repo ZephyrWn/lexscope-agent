@@ -8,11 +8,10 @@ import com.enterprise.iqk.evaluation.vo.EvalMetricSummaryVO;
 import com.enterprise.iqk.evaluation.vo.EvalResultVO;
 import com.enterprise.iqk.evaluation.vo.EvalRunRequestVO;
 import com.enterprise.iqk.evaluation.vo.EvalRunVO;
-import com.enterprise.iqk.rag.HybridRagAnswerService;
-import com.enterprise.iqk.retrieval.CitationItem;
-import com.enterprise.iqk.retrieval.EvidenceItem;
+import com.enterprise.iqk.agent.workflow.WorkflowReactAgentService;
+import com.enterprise.iqk.domain.vo.ReactChatRequestVO;
+import com.enterprise.iqk.domain.vo.ReactChatResponseVO;
 import com.enterprise.iqk.security.TenantContext;
-import com.enterprise.iqk.util.ConversationIdHelper;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -26,6 +25,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -39,7 +39,7 @@ public class EvaluationService {
     private final EvalCaseMapper evalCaseMapper;
     private final EvalRunMapper evalRunMapper;
     private final EvalResultMapper evalResultMapper;
-    private final HybridRagAnswerService hybridRagAnswerService;
+    private final WorkflowReactAgentService workflowReactAgentService;
     private final ObjectMapper objectMapper;
     private final EvaluationScorer evaluationScorer;
     private final EvaluationReportRenderer evaluationReportRenderer;
@@ -217,16 +217,14 @@ public class EvaluationService {
 
         try {
             String chatId = resolveChatId(evalCase, request, index);
-            HybridRagAnswerService.HybridRagResult result = hybridRagAnswerService.answer(
-                    evalCase.getQuestionText(),
-                    tenant,
-                    chatId,
-                    ConversationIdHelper.build("eval", chatId),
-                    request == null ? null : request.getModelProfile()
-            );
+            ReactChatRequestVO chatRequest = new ReactChatRequestVO();
+            chatRequest.setChatId(chatId);
+            chatRequest.setPrompt(evalCase.getQuestionText());
+            chatRequest.setModelProfile(request == null ? null : request.getModelProfile());
+            ReactChatResponseVO result = workflowReactAgentService.chat(chatRequest);
             answer = emptyIfBlank(result.getAnswer());
             citations = toCitationStrings(result.getCitations());
-            evidence = toEvidenceStrings(result.getEvidence());
+            evidence = result.getEvidence() == null ? List.of() : result.getEvidence();
             if (!StringUtils.hasText(answer)) {
                 status = "FAILED";
                 errorMessage = "empty answer";
@@ -377,20 +375,16 @@ public class EvaluationService {
         return evalCase.getDatasetId();
     }
 
-    private List<String> toCitationStrings(List<CitationItem> items) {
+    private List<String> toCitationStrings(List<Object> items) {
         if (items == null || items.isEmpty()) {
             return List.of();
         }
         Set<String> values = new LinkedHashSet<>();
-        for (CitationItem item : items) {
+        for (Object item : items) {
             if (item == null) {
                 continue;
             }
-            String text = "%s:%s:%s".formatted(
-                    emptyIfBlank(item.getSourceType()),
-                    emptyIfBlank(item.getTitle()),
-                    emptyIfBlank(item.getChunkId())
-            );
+            String text = citationText(item);
             if (StringUtils.hasText(text.replace(":", ""))) {
                 values.add(text);
             }
@@ -398,17 +392,38 @@ public class EvaluationService {
         return List.copyOf(values);
     }
 
-    private List<String> toEvidenceStrings(List<EvidenceItem> items) {
-        if (items == null || items.isEmpty()) {
-            return List.of();
+    private String citationText(Object item) {
+        if (item instanceof String text) {
+            return text;
         }
-        List<String> values = new ArrayList<>();
-        for (EvidenceItem item : items) {
-            if (item != null && StringUtils.hasText(item.getSnippet())) {
-                values.add(item.getSnippet());
+        MapView map = toMapView(item);
+        return "%s:%s:%s:%s:%s".formatted(
+                map.get("sourceType"),
+                firstText(map, "fileName", "title", "source", "filename"),
+                firstText(map, "pageNumber", "page", "page_index"),
+                firstText(map, "chunkId", "chunkIndex", "chunk_index"),
+                firstText(map, "snippet", "summary")
+        );
+    }
+
+    private MapView toMapView(Object item) {
+        try {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> values = objectMapper.convertValue(item, Map.class);
+            return new MapView(values == null ? Map.of() : values);
+        } catch (IllegalArgumentException ex) {
+            return new MapView(Map.of("value", String.valueOf(item)));
+        }
+    }
+
+    private String firstText(MapView map, String... keys) {
+        for (String key : keys) {
+            String value = map.get(key);
+            if (StringUtils.hasText(value)) {
+                return value;
             }
         }
-        return values;
+        return "";
     }
 
     private double avg(List<Double> values) {
@@ -469,5 +484,12 @@ public class EvaluationService {
 
     private String emptyIfBlank(String value) {
         return StringUtils.hasText(value) ? value : "";
+    }
+
+    private record MapView(Map<String, Object> values) {
+        String get(String key) {
+            Object value = values == null ? null : values.get(key);
+            return value == null ? "" : String.valueOf(value);
+        }
     }
 }

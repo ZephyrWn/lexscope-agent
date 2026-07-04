@@ -198,7 +198,6 @@ public class AgentSessionService {
 
         Set<String> targetFingerprints = toMessageFingerprintSet(targetMessages);
         Set<String> existingIds = messageIdSet(targetMessages);
-        int added = 0;
         for (AgentSessionMessageVO message : sourceMessages) {
             String fingerprint = fingerprint(message);
             if (targetFingerprints.contains(fingerprint)) {
@@ -207,7 +206,6 @@ public class AgentSessionService {
             ensureUniqueMessageId(message, existingIds);
             targetMessages.add(message);
             targetFingerprints.add(fingerprint);
-            added++;
         }
 
         AgentSessionBranchVO mergedBranch = new AgentSessionBranchVO();

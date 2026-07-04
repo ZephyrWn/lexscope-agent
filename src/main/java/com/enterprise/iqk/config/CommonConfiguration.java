@@ -18,7 +18,7 @@ import org.springframework.context.annotation.Configuration;
 public class CommonConfiguration {
 
     @Bean
-    public ChatClient chatClient(OpenAiChatModel model,ChatMemory chatMemory){
+    public ChatClient chatClient(OpenAiChatModel model, ChatMemory chatMemory) {
         return ChatClient
                 .builder(model)
                 .defaultOptions(ChatOptions.builder().model("qwen-omni-turbo").build())
@@ -31,7 +31,7 @@ public class CommonConfiguration {
     @Bean
     public ChatClient serviceChatClient(OpenAiChatModel model,
                                         ChatMemory chatMemory,
-                                        CourseTools courseTools){
+                                        CourseTools courseTools) {
         return ChatClient
                 .builder(model)
                 .defaultSystem(SystemConstants.CUSTOMER_SERVICE_SYSTEM)
@@ -43,8 +43,8 @@ public class CommonConfiguration {
 
     @Bean
     public ChatClient pdfChatClient(OpenAiChatModel model,
-                                        ChatMemory chatMemory,
-                                    VectorStore vectorStore){
+                                    ChatMemory chatMemory,
+                                    VectorStore vectorStore) {
         return ChatClient
                 .builder(model)
                 .defaultSystem(SystemConstants.RAG_ANSWER_SYSTEM)
@@ -58,7 +58,7 @@ public class CommonConfiguration {
     }
 
     @Bean
-    public ChatMemory chatMemory(MysqlChatMemory mysqlChatMemory){
+    public ChatMemory chatMemory(MysqlChatMemory mysqlChatMemory) {
         return mysqlChatMemory;
     }
 

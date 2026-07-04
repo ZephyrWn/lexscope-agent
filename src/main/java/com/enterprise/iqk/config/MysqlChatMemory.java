@@ -8,7 +8,11 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 import org.springframework.ai.chat.memory.ChatMemory;
-import org.springframework.ai.chat.messages.*;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.MessageType;
+import org.springframework.ai.chat.messages.SystemMessage;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
@@ -22,7 +26,6 @@ import java.util.List;
 public class MysqlChatMemory implements ChatMemory {
     private final ConversationMapper conversationMapper;
 
-
     @Override
     public void add(String conversationId, List<Message> messages) {
         String tenantId = currentTenantId();
@@ -32,7 +35,7 @@ public class MysqlChatMemory implements ChatMemory {
                     .conversationId(conversationId)
                     .createTime(LocalDateTime.now())
                     .message(message.getText())
-                    .type(message.getMessageType().getValue())//role
+                    .type(message.getMessageType().getValue())
                     .build();
             conversationMapper.insert(conversation);
         }
@@ -44,41 +47,40 @@ public class MysqlChatMemory implements ChatMemory {
             return List.of();
         }
         List<Conversation> records = conversationMapper.findLatestMessages(currentTenantId(), conversationId, lastN);
-        if(records==null||records.size()==0){
-            //没查到
+        if (records == null || records.isEmpty()) {
             return new ArrayList<>();
-        }else{
-            //说明有数据
-
-            List<Message> messageList = new ArrayList<>();
-            for (Conversation r : records) {
-                Message message = null;
-                if (MessageType.USER.getValue().equals(r.getType())) {
-                    message = new UserMessage(r.getMessage());
-                } else if (MessageType.ASSISTANT.getValue().equals(r.getType())) {
-                    message = new AssistantMessage(r.getMessage());
-                } else if (MessageType.SYSTEM.getValue().equals(r.getType())) {
-                    message =  new SystemMessage(r.getMessage());
-                }
-                if (message == null) {
-                    log.warn("skip unsupported chat memory message type: conversationId={}, type={}",
-                            conversationId, r.getType());
-                    continue;
-                }
+        }
+        List<Message> messageList = new ArrayList<>();
+        for (Conversation record : records) {
+            Message message = toMessage(record, conversationId);
+            if (message != null) {
                 messageList.add(message);
             }
-            Collections.reverse(messageList);
-            return messageList;
         }
+        Collections.reverse(messageList);
+        return messageList;
     }
 
     @Override
     public void clear(String conversationId) {
-        //sql：delete from conversation where conversation_id = ?
         conversationMapper.delete(new LambdaQueryWrapper<Conversation>()
                 .eq(Conversation::getTenantId, currentTenantId())
                 .eq(Conversation::getConversationId, conversationId));
-        //清空所有对话
+    }
+
+    private Message toMessage(Conversation record, String conversationId) {
+        if (MessageType.USER.getValue().equals(record.getType())) {
+            return new UserMessage(record.getMessage());
+        }
+        if (MessageType.ASSISTANT.getValue().equals(record.getType())) {
+            return new AssistantMessage(record.getMessage());
+        }
+        if (MessageType.SYSTEM.getValue().equals(record.getType())) {
+            return new SystemMessage(record.getMessage());
+        }
+        log.warn("skip unsupported chat memory message type: conversationId={}, type={}",
+                conversationId, record.getType());
+        return null;
     }
 
     private String currentTenantId() {

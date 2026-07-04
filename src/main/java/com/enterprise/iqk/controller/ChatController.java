@@ -87,7 +87,7 @@ public class ChatController {
         }).toList();
 
         return routedPrompt(modelProfile, "chat", chatId)
-                .user(t->t.text(prompt).media(mediaList.toArray(Media[]::new)))
+                .user(t -> t.text(prompt).media(mediaList.toArray(Media[]::new)))
                 .advisors(a -> a.param(CHAT_MEMORY_CONVERSATION_ID_KEY, conversationId))
                 .stream()
                 .content();

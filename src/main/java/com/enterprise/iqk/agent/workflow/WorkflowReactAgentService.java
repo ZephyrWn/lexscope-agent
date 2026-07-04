@@ -77,16 +77,9 @@ public class WorkflowReactAgentService {
         LegalInputTriageResult triage = legalInputTriageService.triage(
                 request.getPrompt(), hasUploadedLegalFile);
 
-        if (!triage.shouldCallModel()) {
-            String answer = triage.reply();
-            workflowEngine.completeTask(task.getTaskId(), WorkflowState.DONE, answer);
-            workflowEngine.recordTaskMetrics("REACT", "DONE", elapsedMs(startedNs));
-            return success(request.getChatId(), answer, List.of(), routeDecision, task.getTaskId());
-        }
-
-        if (triage.type() == LegalInputTriageType.QUICK_LEGAL_QUESTION) {
+        if (!triage.shouldUseReportTemplate()) {
             try {
-                String answer = fastAnswer(request, routeDecision, tenantId);
+                String answer = fastAnswer(request, triage, routeDecision, tenantId);
                 workflowEngine.completeTask(task.getTaskId(), WorkflowState.DONE, answer);
                 workflowEngine.recordTaskMetrics("REACT", "DONE", elapsedMs(startedNs));
                 return success(request.getChatId(), answer, List.of(), routeDecision, task.getTaskId());
@@ -177,20 +170,9 @@ public class WorkflowReactAgentService {
             LegalInputTriageResult triage = legalInputTriageService.triage(
                     request.getPrompt(), hasUploadedLegalFile);
 
-            if (!triage.shouldCallModel()) {
-                return streamStaticAnswer(
-                        request,
-                        triage.reply(),
-                        routeDecision,
-                        task.getTaskId(),
-                        startedNs,
-                        firstTokenMs,
-                        outcomeRef
-                );
-            }
-
-            if (triage.type() == LegalInputTriageType.QUICK_LEGAL_QUESTION) {
-                return streamFastAnswer(request, routeDecision, tenantId, task.getTaskId(), startedNs, firstTokenMs, outcomeRef);
+            if (!triage.shouldUseReportTemplate()) {
+                return streamFastAnswer(request, triage, routeDecision, tenantId,
+                        task.getTaskId(), startedNs, firstTokenMs, outcomeRef);
             }
 
             List<ReactTraceStepVO> trace = new ArrayList<>();
@@ -357,11 +339,12 @@ public class WorkflowReactAgentService {
     }
 
     private String fastAnswer(ReactChatRequestVO request,
+                              LegalInputTriageResult triage,
                               ModelRouter.ModelRouteDecision routeDecision,
                               String tenantId) {
         String answer = callModel(
                 FAST_ANSWER_SYSTEM,
-                buildFastAnswerPrompt(request),
+                buildFastAnswerPrompt(request, triage),
                 routeDecision,
                 tenantId,
                 "react_fast"
@@ -370,6 +353,7 @@ public class WorkflowReactAgentService {
     }
 
     private Flux<String> streamFastAnswer(ReactChatRequestVO request,
+                                          LegalInputTriageResult triage,
                                           ModelRouter.ModelRouteDecision routeDecision,
                                           String tenantId,
                                           String taskId,
@@ -379,7 +363,7 @@ public class WorkflowReactAgentService {
         StringBuilder answerBuilder = new StringBuilder();
         return callModelStream(
                 FAST_ANSWER_SYSTEM,
-                buildFastAnswerPrompt(request),
+                buildFastAnswerPrompt(request, triage),
                 routeDecision,
                 tenantId,
                 "react_fast"
@@ -403,44 +387,30 @@ public class WorkflowReactAgentService {
                 }));
     }
 
-    private Flux<String> streamStaticAnswer(ReactChatRequestVO request,
-                                            String answer,
-                                            ModelRouter.ModelRouteDecision routeDecision,
-                                            String taskId,
-                                            long startedNs,
-                                            AtomicReference<Long> firstTokenMs,
-                                            AtomicReference<String> outcomeRef) {
-        String safeAnswer = StringUtils.hasText(answer) ? answer : "请补充有效问题后重试。";
-        StringBuilder answerBuilder = new StringBuilder();
-        return streamAnswerChunks(safeAnswer)
-                .map(token -> {
-                    if (firstTokenMs.get() == null) {
-                        firstTokenMs.set(elapsedMs(startedNs));
-                    }
-                    answerBuilder.append(token);
-                    return formatSse("token", toJson(Map.of("token", token)));
-                })
-                .concatWith(Flux.defer(() -> {
-                    if (firstTokenMs.get() == null) {
-                        firstTokenMs.set(elapsedMs(startedNs));
-                    }
-                    String finalAnswer = answerBuilder.toString();
-                    ReactChatResponseVO response = success(
-                            request.getChatId(), finalAnswer, List.of(), routeDecision, taskId);
-                    workflowEngine.completeTask(taskId, WorkflowState.DONE, finalAnswer);
-                    outcomeRef.set("success");
-                    return Flux.just(formatSse("done", toJson(response)));
-                }));
-    }
+    private String buildFastAnswerPrompt(ReactChatRequestVO request, LegalInputTriageResult triage) {
+        if (triage != null
+                && (triage.type() == LegalInputTriageType.INVALID_INPUT
+                || triage.type() == LegalInputTriageType.OFF_TOPIC)) {
+            return """
+                    用户输入:
+                    %s
 
-    private String buildFastAnswerPrompt(ReactChatRequestVO request) {
+                    请用 1-3 句中文自然回应。
+                    如果输入是乱码、随机字符、纯符号或无法识别的问题，请说明没有识别到有效法律问题，并请用户补充案情、合同内容、争议点或具体法律问题。
+                    如果输入是问候或明显偏离法律场景，请简短回应，并说明你可以处理合同、租赁、借款、买卖、公司股权等民商事法律问题。
+                    不要输出“实务研判报告”，不要使用 11 段报告标题。
+                    不得编造法条、案例编号、法院名称、裁判观点或引用来源。
+                    """.formatted(emptyIfBlank(request.getPrompt()));
+        }
         return """
                 用户问题:
                 %s
 
-                请用 3-5 句中文简明回答这个普通法律概念或规则问题。
+                请直接回答这个普通或宽泛法律问题，用 4-8 句中文给出轻量但有实质内容的初步分析。
+                如果用户问“日常需要注意哪些法律问题”“有什么风险”“要注意什么”这类宽泛问题，必须先列出常见场景和风险点，例如合同、消费、租房、劳动、借贷、侵权责任、证据保存和争议解决。
+                如果事实不足，也必须先说明一般风险、常见判断因素或处理思路，再在末尾提示用户补充哪些事实会影响具体判断。
+                不要只回复“请补充具体案情”“请补充材料”或同义的单纯澄清话术。
                 不要输出“实务研判报告”，不要使用 11 段报告标题。
-                如果缺少具体案情，请只说明一般理解，并提示用户补充事实后再做具体判断。
                 不得编造法条、案例编号、法院名称、裁判观点或引用来源。
                 """.formatted(emptyIfBlank(request.getPrompt()));
     }
@@ -452,14 +422,40 @@ public class WorkflowReactAgentService {
         try {
             String answer = callModel(FINAL_ANSWER_SYSTEM,
                     finalPrompt, routeDecision, tenantId, "react_final");
-            if (StringUtils.hasText(answer)) return answer;
-        } catch (RuntimeException ignored) {}
+            if (StringUtils.hasText(answer)) {
+                return answer;
+            }
+        } catch (RuntimeException ignored) {
+        }
         return "当前未能生成最终答案，请稍后重试。";
     }
 
     private String buildFinalPrompt(ReactChatRequestVO request,
                                      List<ReactTraceStepVO> trace, String rollingContext) {
-        return "用户问题:%n%s%n%n研判轨迹:%n%s%n%n观察上下文:%n%s%n%n请输出最终中文答案，默认按固定“实务研判报告”结构组织。即使依据不足，也保留对应标题并明确说明“当前知识库依据不足”。%n%n%s%n".formatted(request.getPrompt(), toJson(trace), emptyIfBlank(rollingContext), LegalAnswerTemplate.finalAnswerInstruction());
+        return """
+                用户问题:
+                %s
+
+                研判轨迹:
+                %s
+
+                观察上下文:
+                %s
+
+                可用引用来源:
+                %s
+
+                请输出最终中文答案，默认按固定“实务研判报告”结构组织。即使依据不足，也保留对应标题并明确说明“当前知识库依据不足”。
+                如果上方存在可用引用来源，涉及资料事实、规范依据或风险判断的句子要使用对应编号，例如 [1]、[2]；不要编造清单之外的编号或来源。
+                如果没有可用引用来源，“引用来源”段只能说明“当前知识库依据不足，暂无可引用来源”。
+
+                %s
+                """.formatted(
+                request.getPrompt(),
+                toJson(trace),
+                emptyIfBlank(rollingContext),
+                citationPromptContext(trace),
+                LegalAnswerTemplate.finalAnswerInstruction());
     }
 
     // ── Helpers (delegated from original ReactAgentService) ──────
@@ -474,11 +470,12 @@ public class WorkflowReactAgentService {
                                          List<ReactTraceStepVO> trace,
                                          ModelRouter.ModelRouteDecision routeDecision,
                                          String taskId) {
-        List<Object> citations = extractTraceItems(trace, "citations");
-        List<String> evidence = extractTraceStrings(trace, "evidence");
+        List<Object> citations = realCitationItems(extractTraceItems(trace, "citations"));
+        List<String> evidence = realEvidenceStrings(extractTraceStrings(trace, "evidence"));
+        String cleanedAnswer = ensureCitationMarkers(stripRawCitationFooter(answer), citations);
         return ReactChatResponseVO.builder()
                 .ok(1).msg("ok").chatId(chatId)
-                .answer(stripRawCitationFooter(answer))
+                .answer(cleanedAnswer)
                 .citations(citations).evidence(evidence)
                 .routeProfile(routeDecision == null ? "" : routeDecision.profile())
                 .routeReason(routeDecision == null ? "" : routeDecision.reason())
@@ -521,7 +518,9 @@ public class WorkflowReactAgentService {
                 .system(system).user(user).stream().content()
                 .doOnNext(collector::append)
                 .doFinally(sig -> {
-                    if (!recorded.compareAndSet(false, true)) return;
+                    if (!recorded.compareAndSet(false, true)) {
+                        return;
+                    }
                     long out = tenantCostService.estimateTokens(collector.toString());
                     tenantCostService.recordUsage(tenantId, decision.costTier(), inputTokens, out, endpointTag);
                 });
@@ -581,7 +580,9 @@ public class WorkflowReactAgentService {
             String action = normalizeAction(node.path("action").asText("finish"));
             Map<String, Object> input = objectMapper.convertValue(
                     node.path("action_input"), new TypeReference<Map<String, Object>>() {});
-            if (input == null) input = Collections.emptyMap();
+            if (input == null) {
+                input = Collections.emptyMap();
+            }
             if (!List.of("query_school", "query_course", "add_course_reservation", "rag_search", "finish")
                     .contains(action)) action = "finish";
             return new ReasonDecision(node.path("thought").asText(""),
@@ -597,8 +598,8 @@ public class WorkflowReactAgentService {
         if (!StringUtils.hasText(safe)) {
             return new ReasonDecision("Empty prompt.", "finish", Collections.emptyMap(),
                     "当前请求内容为空，请补充问题后重试。",
-                    List.of("source=fallback://input_validation, chunk=1"),
-                    List.of("规则兜底：空问题时引导用户补充输入。"));
+                    List.of(),
+                    List.of());
         }
         if (containsAny(safe, "案情", "争议焦点", "裁判规则", "法规", "法条", "合同", "租赁",
                 "民法典", "案例", "判决", "裁判", "case", "statute", "contract", "lease")) {
@@ -608,14 +609,14 @@ public class WorkflowReactAgentService {
         if (containsAny(safe, "校区", "campus")) {
             return new ReasonDecision("Fallback school query.", "finish", Collections.emptyMap(),
                     "已识别为校区查询请求：可以返回校区列表，并按城市或课程类型做进一步筛选。",
-                    List.of("source=fallback://school_query_flow, chunk=1"),
-                    List.of("校区查询流程：先列出校区，再按城市/课程类型筛选。"));
+                    List.of(),
+                    List.of());
         }
         if (containsAny(safe, "课程预约", "预约字段", "预约需要", "联系方式", "姓名")) {
             return new ReasonDecision("Fallback reservation.", "finish", Collections.emptyMap(),
                     "课程预约建议至少包含：课程、姓名、联系方式、校区。",
-                    List.of("source=fallback://course_reservation_schema, chunk=1"),
-                    List.of("预约字段模板。"));
+                    List.of(),
+                    List.of());
         }
         if (containsAny(safe, "知识库", "引用", "来源", "pdf", "文档", "source")) {
             return new ReasonDecision("Fallback rag.", "rag_search",
@@ -623,27 +624,35 @@ public class WorkflowReactAgentService {
         }
         return new ReasonDecision("Generic fallback.", "finish", Collections.emptyMap(),
                 "当前规划器暂不可用，建议稍后重试或细化问题关键词。",
-                List.of("source=fallback://planner_unavailable, chunk=1"),
-                List.of("系统兜底。"));
+                List.of(),
+                List.of());
     }
 
     private String extractJson(String raw) {
-        if (!StringUtils.hasText(raw)) return "";
+        if (!StringUtils.hasText(raw)) {
+            return "";
+        }
         int start = raw.indexOf('{');
         int end = raw.lastIndexOf('}');
         return (start < 0 || end <= start) ? "" : raw.substring(start, end + 1);
     }
 
     private List<String> extractTraceStrings(List<ReactTraceStepVO> trace, String key) {
-        if (trace == null || trace.isEmpty()) return List.of();
+        if (trace == null || trace.isEmpty()) {
+            return List.of();
+        }
         Set<String> values = new LinkedHashSet<>();
         for (ReactTraceStepVO step : trace) {
-            if (!(step.getObservation() instanceof Map<?, ?> obs)) continue;
+            if (!(step.getObservation() instanceof Map<?, ?> obs)) {
+                continue;
+            }
             Object raw = obs.get(key);
             if (raw instanceof List<?> list) {
                 for (Object item : list) {
                     String s = emptyIfBlank(String.valueOf(item));
-                    if (StringUtils.hasText(s)) values.add(s);
+                    if (StringUtils.hasText(s)) {
+                        values.add(s);
+                    }
                 }
             }
         }
@@ -676,6 +685,161 @@ public class WorkflowReactAgentService {
         return List.copyOf(values);
     }
 
+    private List<Object> realCitationItems(List<Object> rawItems) {
+        if (rawItems == null || rawItems.isEmpty()) {
+            return List.of();
+        }
+        List<Object> values = new ArrayList<>();
+        Set<String> fingerprints = new LinkedHashSet<>();
+        for (Object item : rawItems) {
+            if (!isRealCitationItem(item)) {
+                continue;
+            }
+            String fingerprint = toJson(item);
+            if (StringUtils.hasText(fingerprint) && fingerprints.add(fingerprint)) {
+                values.add(item);
+            }
+        }
+        return List.copyOf(values);
+    }
+
+    private List<String> realEvidenceStrings(List<String> rawItems) {
+        if (rawItems == null || rawItems.isEmpty()) {
+            return List.of();
+        }
+        List<String> values = new ArrayList<>();
+        for (String item : rawItems) {
+            String normalized = emptyIfBlank(item).trim();
+            if (!StringUtils.hasText(normalized)
+                    || normalized.contains("fallback://")
+                    || normalized.contains("规则兜底")
+                    || normalized.contains("系统兜底")
+                    || normalized.startsWith(LegalAnswerTemplate.INSUFFICIENT_EVIDENCE_NOTICE)) {
+                continue;
+            }
+            values.add(normalized);
+        }
+        return List.copyOf(new LinkedHashSet<>(values));
+    }
+
+    private boolean isRealCitationItem(Object item) {
+        if (item == null || item instanceof String) {
+            return false;
+        }
+        Map<String, Object> record = citationRecord(item);
+        String source = firstText(record, "source", "fileName", "file_name", "title");
+        String snippet = firstText(record, "snippet", "excerpt");
+        if (containsFallbackMarker(source) || containsFallbackMarker(snippet)) {
+            return false;
+        }
+        return StringUtils.hasText(source) || StringUtils.hasText(snippet);
+    }
+
+    private String citationPromptContext(List<ReactTraceStepVO> trace) {
+        List<Object> citations = realCitationItems(extractTraceItems(trace, "citations"));
+        if (citations.isEmpty()) {
+            return "暂无结构化引用来源。";
+        }
+        StringBuilder builder = new StringBuilder();
+        for (int i = 0; i < citations.size(); i++) {
+            Map<String, Object> record = citationRecord(citations.get(i));
+            int index = positiveInt(record.get("index"), i + 1);
+            String fileName = firstText(record, "fileName", "file_name", "title", "source");
+            String snippet = cleanCitationText(firstText(record, "snippet", "excerpt"));
+            String page = firstText(record, "pageNumber", "page_number", "page");
+            builder.append('[').append(index).append("] ");
+            builder.append(StringUtils.hasText(fileName) ? fileName : "未知文件");
+            if (StringUtils.hasText(page)) {
+                builder.append("，页码: 第 ").append(page.replaceAll("[^0-9]", "")).append(" 页");
+            }
+            if (StringUtils.hasText(snippet)) {
+                builder.append("，摘要: ").append(snippet);
+            }
+            if (i < citations.size() - 1) {
+                builder.append('\n');
+            }
+        }
+        return builder.toString();
+    }
+
+    private Map<String, Object> citationRecord(Object item) {
+        if (item instanceof Map<?, ?> map) {
+            Map<String, Object> record = new LinkedHashMap<>();
+            map.forEach((key, value) -> {
+                if (key != null) {
+                    record.put(String.valueOf(key), value);
+                }
+            });
+            return record;
+        }
+        try {
+            Map<String, Object> record = objectMapper.convertValue(
+                    item, new TypeReference<Map<String, Object>>() {});
+            return record == null ? Map.of() : record;
+        } catch (IllegalArgumentException ex) {
+            return Map.of();
+        }
+    }
+
+    private String firstText(Map<String, Object> record, String... keys) {
+        if (record == null || keys == null) {
+            return "";
+        }
+        for (String key : keys) {
+            Object value = record.get(key);
+            String text = value == null ? "" : String.valueOf(value).trim();
+            if (StringUtils.hasText(text)) {
+                return text;
+            }
+        }
+        return "";
+    }
+
+    private int positiveInt(Object value, int fallback) {
+        if (value == null) {
+            return fallback;
+        }
+        try {
+            String digits = String.valueOf(value).replaceAll("[^0-9]", "");
+            if (!StringUtils.hasText(digits)) {
+                return fallback;
+            }
+            int parsed = Integer.parseInt(digits);
+            return parsed > 0 ? parsed : fallback;
+        } catch (RuntimeException ex) {
+            return fallback;
+        }
+    }
+
+    private boolean containsFallbackMarker(String value) {
+        return emptyIfBlank(value).toLowerCase(Locale.ROOT).contains("fallback://");
+    }
+
+    private String cleanCitationText(String value) {
+        return emptyIfBlank(value)
+                .replaceAll("(?i)\\b(?:tenant_id|chat_id|job_id|source_type|chunk_index|page_number|pageNumber|page_index|distance)\\s*[:=]\\s*[^\\s,，;；]+", " ")
+                .replaceAll("(?i)\\b(?:source|chunk|chunk_index)\\s*=\\s*[^\\s,，;；]+", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+    }
+
+    private String ensureCitationMarkers(String answer, List<Object> citations) {
+        String cleaned = emptyIfBlank(answer).trim();
+        if (!StringUtils.hasText(cleaned) || citations == null || citations.isEmpty()
+                || cleaned.matches("(?s).*\\[[1-9][0-9]*].*")) {
+            return cleaned;
+        }
+        StringBuilder markers = new StringBuilder();
+        for (int i = 0; i < citations.size(); i++) {
+            int index = positiveInt(citationRecord(citations.get(i)).get("index"), i + 1);
+            if (markers.length() > 0) {
+                markers.append(' ');
+            }
+            markers.append('[').append(index).append(']');
+        }
+        return cleaned + "\n\n引用来源详见下方参考来源卡片 " + markers + "。";
+    }
+
     private String stripRawCitationFooter(String answer) {
         return emptyIfBlank(answer)
                 .replaceAll("(?im)^\\s*\\[?\\d*\\]?\\s*source\\s*=.*(?:chunk|chunk_index)\\s*=.*$", "")
@@ -698,7 +862,9 @@ public class WorkflowReactAgentService {
 
     private String appendContext(String origin, String action, Object observation) {
         StringBuilder sb = new StringBuilder(emptyIfBlank(origin));
-        if (sb.length() > 0) sb.append("\n");
+        if (sb.length() > 0) {
+            sb.append("\n");
+        }
         sb.append("action=").append(action).append(", observation=").append(toJson(observation));
         return sb.toString();
     }
@@ -722,19 +888,33 @@ public class WorkflowReactAgentService {
     private String normalizeAction(String a) {
         return (!StringUtils.hasText(a)) ? "finish" : a.trim().toLowerCase(Locale.ROOT);
     }
-    private long elapsedMs(long startedNs) { return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs); }
-    private String emptyIfBlank(String v) { return StringUtils.hasText(v) ? v : ""; }
+    private long elapsedMs(long startedNs) {
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs);
+    }
+    private String emptyIfBlank(String v) {
+        return StringUtils.hasText(v) ? v : "";
+    }
     private boolean containsAny(String text, String... keywords) {
-        if (!StringUtils.hasText(text) || keywords == null) return false;
+        if (!StringUtils.hasText(text) || keywords == null) {
+            return false;
+        }
         for (String kw : keywords) {
-            if (StringUtils.hasText(kw) && text.contains(kw.toLowerCase(Locale.ROOT))) return true;
+            if (StringUtils.hasText(kw) && text.contains(kw.toLowerCase(Locale.ROOT))) {
+                return true;
+            }
         }
         return false;
     }
-    private String currentTenantId() { return TenantContext.normalize(MDC.get(TenantContext.TENANT_REQUEST_ATTRIBUTE)); }
+    private String currentTenantId() {
+        return TenantContext.normalize(MDC.get(TenantContext.TENANT_REQUEST_ATTRIBUTE));
+    }
     private void validateRequest(ReactChatRequestVO r) {
-        if (r == null || !StringUtils.hasText(r.getPrompt())) throw new IllegalArgumentException("prompt is required");
-        if (!StringUtils.hasText(r.getChatId())) throw new IllegalArgumentException("chatId is required");
+        if (r == null || !StringUtils.hasText(r.getPrompt())) {
+            throw new IllegalArgumentException("prompt is required");
+        }
+        if (!StringUtils.hasText(r.getChatId())) {
+            throw new IllegalArgumentException("chatId is required");
+        }
     }
 
     private record ReasonDecision(String thought, String action,
